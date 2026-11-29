@@ -133,6 +133,31 @@ class TerminalTransportTests(unittest.TestCase):
             self.broker.expire()
         self.assertTrue(self.state['closed'])
 
+    def test_browser_poll_and_resize_do_not_extend_ten_minute_idle_timeout(self):
+        start = self.state['activity']
+        with patch.object(transport.time, 'monotonic', return_value=start + 599):
+            self.state['touch'] = start + 599
+            with self.broker.changed:
+                self.broker.input(self.state, dict(cols=100, rows=30))
+                self.broker.expire()
+            self.assertFalse(self.state['closed'])
+        with patch.object(transport.time, 'monotonic', return_value=start + 600):
+            self.state['touch'] = start + 600
+            with self.broker.changed:
+                self.broker.expire()
+            self.assertTrue(self.state['closed'])
+
+    def test_keyboard_input_resets_idle_timeout(self):
+        start = self.state['activity']
+        with patch.object(transport.time, 'monotonic', return_value=start + 590):
+            with self.broker.changed:
+                self.broker.input(self.state, dict(data='pwd\r'))
+        with patch.object(transport.time, 'monotonic', return_value=start + 601):
+            self.state['touch'] = start + 601
+            with self.broker.changed:
+                self.broker.expire()
+            self.assertFalse(self.state['closed'])
+
     def test_size_and_input_limits_and_closed_sessions(self):
         with self.broker.changed:
             for bad in [dict(data='x'*8193), dict(cols=0, rows=24), dict(cols=80), dict(data='😀', binary=True)]:
