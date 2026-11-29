@@ -8,6 +8,7 @@ import time
 ID = re.compile(r"[0-9a-f]{64}")
 LIMIT = 1024 * 1024
 LEASE = 90
+IDLE_SECONDS = 600
 POLL_SECONDS = 45
 
 
@@ -19,7 +20,7 @@ class Broker:
     def expire(self):
         now = time.monotonic()
         for sid, state in list(self.sessions.items()):
-            if now - state['touch'] > LEASE:
+            if now - state['touch'] > LEASE or now - state['activity'] >= IDLE_SECONDS:
                 state['closed'] = True
             if now - state['touch'] > LEASE * 2:
                 del self.sessions[sid]
@@ -29,12 +30,12 @@ class Broker:
             self.expire()
             for sid, state in self.sessions.items():
                 if (state['computer'], state['owner']) == (computer, owner) and not state['closed']:
-                    state['touch'] = time.monotonic()
+                    state['touch'] = state['activity'] = time.monotonic()
                     return sid, state
             if len(self.sessions) >= 64:
                 raise ValueError('Слишком много открытых терминалов')
             sid = secrets.token_hex(32)
-            state = dict(computer=computer, owner=owner, touch=time.monotonic(), closed=False,
+            state = dict(computer=computer, owner=owner, touch=time.monotonic(), activity=time.monotonic(), closed=False,
                          ready=False, input=deque(), input_id=0, input_size=0,
                          output=deque(), output_id=0, cursor=0, output_size=0)
             self.sessions[sid] = state
@@ -67,6 +68,8 @@ class Broker:
             state['input'].append(dict(id=state['input_id'], data=data, binary=binary, cols=cols, rows=rows))
             state['input_size'] += size
         state['touch'] = time.monotonic()
+        if data:
+            state['activity'] = state['touch']
         self.changed.notify_all()
 
     def output(self, state, payload):
@@ -114,7 +117,7 @@ class Broker:
                 if remaining <= 0:
                     return dict(events=[], closed=False) if agent else dict(
                         data='', cursor=state['cursor'], closed=False, ready=state['ready'])
-                self.changed.wait(min(remaining, max(.01, state['touch'] + LEASE - time.monotonic())))
+                self.changed.wait(min(remaining, max(.01, min(state['touch'] + LEASE, state['activity'] + IDLE_SECONDS) - time.monotonic())))
 
 
 BROKER = Broker()
