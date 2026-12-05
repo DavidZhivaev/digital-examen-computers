@@ -288,6 +288,21 @@ class RawInspectionTests(unittest.TestCase):
         handler.request.sendall.assert_called_once_with(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         bridge.assert_called_once_with(handler.request, upstream)
 
+    def test_http_early_hints_keep_final_response(self):
+        client, browser = socket.socketpair()
+        upstream, origin = socket.socketpair()
+        with client, browser, upstream, origin:
+            origin.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                           b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npage")
+            with patch.object(de_inspection.groups, "get", return_value=[]):
+                relay.inspect_http(client, upstream, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
+                                   "example.org", 80)
+            client.shutdown(socket.SHUT_WR)
+            with browser.makefile("rb") as response:
+                data = response.read()
+            self.assertTrue(data.startswith(b"HTTP/1.1 200 "))
+            self.assertTrue(data.endswith(b"page"))
+
     def test_http_continue_allows_upload_before_scanning(self):
         client = Mock()
         body = b"blocked phrase"

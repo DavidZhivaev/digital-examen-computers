@@ -283,8 +283,11 @@ def responseheaders(flow):
         return
     location = before.headers.get("location", "")
     if location and 300 <= before.status_code < 400:
-        target = urljoin(flow.request.pretty_url, location)
-        host = urlsplit(target).hostname
+        try:
+            target = urljoin(flow.request.pretty_url, location)
+            host = urlsplit(target).hostname
+        except ValueError:
+            host = None
         if host:
             denial = inspection.url_denial(host, target, rules)
             if denial is None and not inspection.url_allowed(host, target, rules) and ai_url(target):
