@@ -17,7 +17,7 @@ ORIGIN_PORT = 3140
 BLOCK_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'"
 MAX_BODY = 131072
 RUN = Path("/run/digital-examen")
-PERMANENT_ALLOW = ("*.1580.ru", "*.silvertests.ru", "217.107.34.59")
+PERMANENT_ALLOW = ("*.1580.ru", "217.107.34.59")
 
 
 def host_name(value):

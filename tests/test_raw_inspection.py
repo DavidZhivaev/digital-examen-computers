@@ -151,11 +151,17 @@ class RawInspectionTests(unittest.TestCase):
         self.assertIsNone(relay.dns_question(header + b"\xc0\x0c\x00\x01\x00\x01"))
 
     def test_never_block_domains_apply_at_every_priority(self):
+        sites = Path(__file__).resolve().parents[1] / "config/direct-sites.txt"
+        direct = patch.object(de_inspection.direct_sites, "get", return_value=sites.read_text().splitlines())
+        direct.start()
+        self.addCleanup(direct.stop)
         rules = de_inspection.load_groups(json.dumps({"groups": [
-            {"priority": 1, "principle": "allow", "denied": ["*.1580.ru", "silvertests.ru", "trusted.example"]},
+            {"priority": 1, "principle": "allow", "denied": ["*.1580.ru", "*.mos.ru", "trusted.example"]},
             {"priority": 50, "always_allow": ["trusted.example"]},
         ]}))
-        for host in ("sdo.1580.ru", "silvertests.ru", "trusted.example"):
+        self.assertFalse(de_inspection.permanent_allow("silvertests.ru"))
+        self.assertFalse(de_inspection.permanent_allow("school.mos.ru.example.org"))
+        for host in ("sdo.1580.ru", "school.mos.ru", "uchebnik.mos.ru", "trusted.example"):
             self.assertTrue(de_inspection.host_allowed(host, rules))
             self.assertFalse(de_inspection.url_blocked(host, "https://" + host, rules))
             with patch.object(de_inspection.groups, "get", return_value=rules):

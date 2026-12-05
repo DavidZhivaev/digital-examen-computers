@@ -84,7 +84,7 @@ def hostname_place(hostname):
         prefix, corpus, room, number = match.groups()
         if room.isdecimal():
             room = room.lstrip("0")
-        if int(corpus) and room and int(number):
+        if int(corpus) and room:
             return int(corpus), room, int(number), "" if prefix == "m" else prefix
     return None
 
