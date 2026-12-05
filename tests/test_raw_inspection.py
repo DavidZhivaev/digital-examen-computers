@@ -288,6 +288,31 @@ class RawInspectionTests(unittest.TestCase):
         handler.request.sendall.assert_called_once_with(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         bridge.assert_called_once_with(handler.request, upstream)
 
+    def test_http_continue_allows_upload_before_scanning(self):
+        client = Mock()
+        body = b"blocked phrase"
+        data = (b"POST / HTTP/1.1\r\nHost: example.org\r\nExpect: 100-continue\r\n"
+                b"Content-Type: text/plain\r\nContent-Length: 14\r\n\r\n")
+
+        def upload(length):
+            client.sendall.assert_called_once_with(b"HTTP/1.1 100 Continue\r\n\r\n")
+            self.assertEqual(length, len(body))
+            return body
+
+        client.recv.side_effect = upload
+        upstream = Mock()
+        with patch.object(de_inspection.groups, "get", return_value=[{"request_deny": ["blocked phrase"]}]), \
+                patch.object(relay.de_block_history, "remember"):
+            self.assertTrue(relay.inspect_http(client, upstream, data, "example.org", 80))
+        upstream.sendall.assert_not_called()
+        self.assertIn(b"403", client.sendall.call_args.args[0])
+
+    def test_server_error_page_is_only_used_for_main_document(self):
+        with patch.object(de_inspection.error_html, "get", return_value=b"school error"):
+            self.assertEqual(de_inspection.error_page("example.org", 503, "text/html", "document"), b"school error")
+            for destination in ("empty", "iframe", "script", ""):
+                self.assertEqual(de_inspection.error_page("example.org", 503, "text/html", destination), b"")
+
     def test_response_phrase_in_raw_http_body(self):
         phrase = "<p>САЙТ ЗАКРЫТ ОГРАНИЧЕНИЯМИ ШКОЛЫ</p>".encode()
         for body, status, allowed in ((b"ordinary page", b"200", []), (phrase, b"403", []),

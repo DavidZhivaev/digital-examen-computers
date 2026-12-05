@@ -265,7 +265,8 @@ def topic_denied(flow, rules):
 
 def responseheaders(flow):
     before = flow.response
-    page = inspection.error_page(flow.request.host, before.status_code, before.headers.get("content-type", ""))
+    page = inspection.error_page(flow.request.host, before.status_code, before.headers.get("content-type", ""),
+                                 flow.request.headers.get("sec-fetch-dest", ""))
     if page:
         response = http.Response.make(before.status_code, page, {
             "Content-Type": "text/html; charset=utf-8",
