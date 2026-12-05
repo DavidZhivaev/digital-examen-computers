@@ -582,6 +582,12 @@ def inspect_http(client, upstream, data, host, port, trusted=False):
     if remaining + len(payload) > de_inspection.MAX_BODY:
         raise ValueError("слишком большой запрос")
     head, pending = payload.split(b"\r\n\r\n", 1)
+    first, *headers = head.split(b"\r\n")
+    method, target, version = first.split()
+    request_fields = {key.lower(): value.strip() for key, _, value in
+                      (line.partition(b":") for line in headers)}
+    if remaining and version == b"HTTP/1.1" and request_fields.get(b"expect", b"").lower() == b"100-continue":
+        client.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
     body = bytearray(pending)
     while remaining:
         chunk = client.recv(remaining)
@@ -590,12 +596,8 @@ def inspect_http(client, upstream, data, host, port, trusted=False):
         body.extend(chunk)
         remaining -= len(chunk)
     rules = de_inspection.groups.get()
-    first, *headers = head.split(b"\r\n")
-    method, target, version = first.split()
     url = target.decode("ascii")
     scan = not de_inspection.url_allowed(host, url, rules) and bool(de_inspection.content_terms(rules))
-    request_fields = {key.lower(): value.strip() for key, _, value in
-                      (line.partition(b":") for line in headers)}
     checked_body = de_inspection.text_prefix(
         body, request_fields.get(b"content-encoding", b"identity").decode("latin-1").lower(),
         de_inspection.body_scan_limit(request_fields.get(b"content-type", b"").decode("latin-1"), len(body)),
@@ -619,7 +621,8 @@ def inspect_http(client, upstream, data, host, port, trusted=False):
     upstream.sendall(request)
     with http.client.HTTPResponse(upstream, method=method.decode("ascii")) as reply:
         reply.begin()
-        page = de_inspection.error_page(host, reply.status, reply.headers.get("Content-Type", ""))
+        destination = request_fields.get(b"sec-fetch-dest", b"").decode("latin-1")
+        page = de_inspection.error_page(host, reply.status, reply.headers.get("Content-Type", ""), destination)
         if page:
             head = (f"HTTP/1.1 {reply.status} Server Error\r\n"
                     "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
