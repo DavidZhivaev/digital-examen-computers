@@ -93,11 +93,25 @@ def main():
 
     say("Постановка %s на учёт, сайт %s" % (hostname, API))
     name = de_common.place_name(place)
+    path = "/api/computers/device/enroll"
+    payload = {"hostname": hostname, "token": key.get("token", "")}
     try:
-        created = call("/api/computers/device/enroll", {
-            "hostname": hostname,
-            "token": key.get("token", ""),
-        })
+        try:
+            created = call(path, payload)
+        except urllib.error.HTTPError as conflict:
+            if conflict.code != 409:
+                raise
+            response = conflict.read()
+            try:
+                detail = json.loads(response).get("detail")
+            except (AttributeError, ValueError):
+                detail = None
+            replacement = detail.get("replace_unit") if isinstance(detail, dict) else None
+            if type(replacement) is not int or replacement <= 0:
+                say("Сайт отказал: 409 %s" % response.decode("utf-8", "replace")[:300])
+                return 1
+            say("Место %s занято. При постановке нового компьютера на учёт прежний будет снят с учёта." % name)
+            created = call(path, dict(payload, replace_unit=replacement))
     except urllib.error.HTTPError as error:
         say("Сайт отказал: %s %s" % (error.code, error.read().decode("utf-8", "replace")[:300]))
         return 1
