@@ -76,8 +76,6 @@ def to_image(data):
     picture = Image.open(io.BytesIO(data))
     if picture.mode != "RGB":
         picture = picture.convert("RGB")
-    if picture.size != LIVE_SIZE:
-        picture = picture.resize(LIVE_SIZE, Image.BILINEAR)
     return picture
 
 
@@ -443,6 +441,8 @@ class Senders:
             if key != last_key:
                 storage.reset()
                 last_key = key
+            if picture.size != LIVE_SIZE:
+                picture = picture.resize(LIVE_SIZE, Image.BILINEAR)
             current, keyframe, pieces = storage.build(picture.resize(STORE_SIZE, Image.BILINEAR))
             if not pieces:
                 continue
@@ -584,9 +584,12 @@ def main():
         if live_due:
             interval = LIVE_INTERVAL if watched == 1 else WATCH_INTERVAL
             next_live = started + interval
-            pixels = picture.tobytes()
-            if pixels != previous_pixels:
-                live_blob = webp(picture)
+            live_picture = picture.copy()
+            live_picture.thumbnail(LIVE_SIZE, Image.BILINEAR)
+            pixels = live_picture.tobytes()
+            if live_picture.size != live.size or pixels != previous_pixels:
+                live.resize(live_picture.size)
+                live_blob = webp(live_picture)
                 previous_pixels = pixels
             senders.publish_live(live.body(login, True, [[(-1, 0, 0), live_blob]]))
             live.frame_no += 1
