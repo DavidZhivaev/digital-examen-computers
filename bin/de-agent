@@ -204,6 +204,8 @@ def stats_loop():
     previous_net = network_bytes()
     previous_time = time.time()
     previous_identity = None
+    session_has_sudo = None
+    privilege_checked_at = time.monotonic()
 
     while True:
         time.sleep(STATS_INTERVAL)
@@ -253,6 +255,10 @@ def stats_loop():
         de_lesson_activity.active = bool(identity and session.get("LockedHint") != "yes")
         if admin and identity and identity != previous_identity:
             de_lesson_activity.mark_privileged()
+        check_time = time.monotonic()
+        if identity != previous_identity or check_time - privilege_checked_at >= 60:
+            session_has_sudo = de_common.session_has_sudo(login) if identity else None
+            privilege_checked_at = check_time
         previous_identity = identity
         de_tabs.activate(identity, None if admin else rules, [] if admin else url_groups, bool(groups) and not admin)
         if de_freeze.frozen():
@@ -272,6 +278,7 @@ def stats_loop():
                 "uptime": int(uptime) if uptime is not None else None,
                 "load_average": first_number("/proc/loadavg"),
                 "login": login,
+                "session_has_sudo": session_has_sudo,
                 "tabs": de_tabs.list_tabs(),
             }, "screen", 10)
         except (OSError, ValueError):
