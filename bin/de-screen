@@ -665,6 +665,13 @@ def main():
             continue
         misses = 0
 
+        if not live_due:
+            requested, requested_at = read_mode()
+            if requested and requested != watched and requested_at > received_at:
+                watched = previous_mode = requested
+                live_due = True
+                next_live = started + (LIVE_INTERVAL if watched == 1 else WATCH_INTERVAL)
+
         if live_due:
             live_picture = picture.copy()
             live_picture.thumbnail(LIVE_SIZE, Image.BILINEAR)
