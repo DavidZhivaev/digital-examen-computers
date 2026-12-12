@@ -8,10 +8,10 @@ import shutil
 import signal
 import struct
 import subprocess
+import sysconfig
 import threading
 import time
 import urllib.parse
-from functools import lru_cache
 
 import de_common
 import de_freeze
@@ -23,11 +23,16 @@ LOCK = threading.Lock()
 CURRENT = None
 
 
-@lru_cache(maxsize=1)
 def wayland_capture_installed():
-    if not shutil.which("pipewire") or not shutil.which("gst-inspect-1.0"):
+    if not shutil.which("pipewire") or not shutil.which("gst-launch-1.0"):
         return False
-    return de_common.run(["gst-inspect-1.0", "pipewiresrc"], 3)[0] == 0
+    search = ["/usr/lib64", "/usr/lib", "/usr/local/lib"]
+    multiarch = sysconfig.get_config_var("MULTIARCH")
+    if multiarch:
+        search.append(os.path.join("/usr/lib", multiarch))
+    # Running gst-inspect as root can scan the whole registry and time out while the desktop works.
+    return any(os.path.isfile(os.path.join(folder, "gstreamer-1.0", "libgstpipewire.so"))
+               for folder in search)
 
 
 def available(session):
