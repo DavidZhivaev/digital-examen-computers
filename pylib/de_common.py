@@ -256,10 +256,11 @@ def session_has_sudo(login):
     if is_admin(login):
         return True
     code, output = run(["sudo", "-n", "-l", "-U", login], 2, env=dict(os.environ, LC_ALL="C"))
-    if code == 0:
-        return True
-    if code == 1 and output.startswith(f"User {login} is not allowed to run sudo on "):
-        return False
+    for line in output.splitlines():
+        if line.startswith(f"User {login} is not allowed to run sudo on "):
+            return False
+        if code == 0 and line.startswith(f"User {login} may run the following commands on "):
+            return True
     return None
 
 

@@ -12,7 +12,9 @@ class SessionSudoTests(unittest.TestCase):
 
     def test_direct_policy_grant_denial_and_errors(self):
         cases = [
-            (0, "", True),
+            (0, "User test may run the following commands on school-pc:\n", True),
+            (0, "User test is not allowed to run sudo on school-pc.\n", False),
+            (0, "", None),
             (1, "User test is not allowed to run sudo on school-pc.\n", False),
             (1, "sudo: unable to open /etc/sudoers", None),
             (124, "", None),
