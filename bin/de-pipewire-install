@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+. /etc/os-release
+if [ "${ID:-}" != mos ] || [ "${ROSA_OS_VERSION:-}" != 12 ] || [ "$(uname -m)" != x86_64 ]; then
+    exit 0
+fi
+if rpm -q pipewire pipewire-gstreamer wireplumber >/dev/null 2>&1; then
+    exit 0
+fi
+
+bundle=$1
+(cd "$bundle" && sha256sum --strict --quiet -c SHA256SUMS)
+source_uri=$(/usr/bin/python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$bundle")
+
+echo '[deps] Устанавливаю PipeWire для Wayland из локального набора RPM'
+dnf --noplugins --disablerepo='*' \
+    --repofrompath="de-pipewire-usb,$source_uri" --enablerepo=de-pipewire-usb \
+    --setopt=de-pipewire-usb.gpgcheck=1 \
+    --setopt=de-pipewire-usb.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ROSA \
+    --setopt=install_weak_deps=False \
+    -y install pipewire.x86_64 pipewire-gstreamer.x86_64 wireplumber.x86_64
