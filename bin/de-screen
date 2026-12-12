@@ -35,6 +35,7 @@ STORE_INTERVAL = float(de_common.setting("DE_SCREEN_INTERVAL", "2"))
 LIVE_INTERVAL = 1
 WATCH_INTERVAL = 3
 GRAB_SECONDS = 6
+MEASURE_TRAFFIC = os.environ.get("DE_SCREEN_MEASURE_TRAFFIC") == "1"
 
 WORK_DIR = os.path.join(de_common.RUN_DIR, "screen")
 SESSION_FILE = os.path.join(WORK_DIR, "archive-session.json")
@@ -325,6 +326,7 @@ class FrameConnection:
         self.target = urlsplit(URL.rstrip("/") + "/frame")
         kind = http.client.HTTPSConnection if self.target.scheme == "https" else http.client.HTTPConnection
         self.compact = False
+        self.sent_bytes = 0
         self.connection = kind(self.target.hostname, self.target.port, timeout=timeout)
 
     def post(self, body, delta=False):
@@ -341,6 +343,7 @@ class FrameConnection:
                     headers["Content-Encoding"] = "deflate"
             compact = delta or "Content-Encoding" in headers
             path = self.target.path + "-compact" if compact else self.target.path
+            self.sent_bytes += len(body)
             self.connection.request("POST", path, body, headers)
             response = self.connection.getresponse()
             data = response.read()
@@ -453,10 +456,14 @@ class Senders:
                     compact = json.dumps(meta).encode() + b"\n" + delta
                     if len(compact) < len(body):
                         candidate = compact
+                sent_before = connection.sent_bytes
                 answer = self.post(connection, candidate, candidate is not body)
                 if answer.get("need_full"):
                     answer = self.post(connection, body)
                 previous, previous_id = (blob, frame_id) if answer.get("compact") else (b"", "")
+                if MEASURE_TRAFFIC:
+                    log("screen_transfer kind=live baseline=%d sent=%d" %
+                        (len(body), connection.sent_bytes - sent_before))
             except (OSError, ValueError):
                 previous, previous_id = b"", ""
 
@@ -514,9 +521,13 @@ class Senders:
                 if not screen_enabled():
                     break
                 try:
+                    sent_before = connection.sent_bytes
                     answer = self.post(connection, body)
                     if answer.get("need_full"):
                         self.post(connection, body)
+                    if MEASURE_TRAFFIC:
+                        log("screen_transfer kind=store baseline=%d sent=%d" %
+                            (len(body), connection.sent_bytes - sent_before))
                 except (OSError, ValueError):
                     time.sleep(2)
                     break
