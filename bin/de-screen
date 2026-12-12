@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import hashlib
 import glob
 import http.client
 import io
@@ -323,21 +324,35 @@ class FrameConnection:
     def __init__(self, timeout):
         self.target = urlsplit(URL.rstrip("/") + "/frame")
         kind = http.client.HTTPSConnection if self.target.scheme == "https" else http.client.HTTPConnection
+        self.compact = False
         self.connection = kind(self.target.hostname, self.target.port, timeout=timeout)
 
-    def post(self, body):
+    def post(self, body, delta=False):
         headers = {
             "Content-Type": "application/octet-stream",
             "X-De-Computer": COMPUTER,
             "X-De-Secret": de_common.secret("screen"),
         }
         try:
-            self.connection.request("POST", self.target.path, body, headers)
+            if self.compact:
+                packed = zlib.compress(body, 1)
+                if len(packed) + 32 < len(body):
+                    body = packed
+                    headers["Content-Encoding"] = "deflate"
+            compact = delta or "Content-Encoding" in headers
+            path = self.target.path + "-compact" if compact else self.target.path
+            self.connection.request("POST", path, body, headers)
             response = self.connection.getresponse()
             data = response.read()
+            if compact and response.status == 404:
+                self.compact = False
+                self.connection.close()
+                return {"need_full": True}
             if response.status != 200:
                 raise OSError("приёмник кадров ответил HTTP %d" % response.status)
-            return json.loads(data)
+            answer = json.loads(data)
+            self.compact = answer.get("compact") == 1
+            return answer
         except (OSError, http.client.HTTPException, ValueError) as error:
             self.connection.close()
             raise OSError(str(error)) from error
@@ -402,14 +417,19 @@ class Senders:
         with self.live_ready:
             self.live_frame = None
 
-    def post(self, connection, body):
+    def post(self, connection, body, delta=False):
         if not screen_enabled():
             raise OSError("Отправка экрана отключена")
-        answer = connection.post(body)
+        answer = connection.post(body, delta)
+        if answer.get("need_full"):
+            return answer
         self.watch = (int(answer.get("interval", 0)), time.monotonic())
+        return answer
 
     def live_loop(self):
         connection = FrameConnection(1.5)
+        previous = b""
+        previous_id = ""
         while True:
             with self.live_ready:
                 self.live_ready.wait_for(lambda: self.live_frame is not None)
@@ -418,9 +438,27 @@ class Senders:
             if not screen_enabled():
                 continue
             try:
-                self.post(connection, body)
+                header, blob = body.split(b"\n", 1)
+                frame_id = hashlib.sha256(blob).hexdigest()
+                candidate = body
+                if connection.compact and previous:
+                    meta = json.loads(header)
+                    meta.update(base=previous_id, digest=frame_id)
+                    delta = b""
+                    if frame_id != previous_id:
+                        size = max(len(previous), len(blob))
+                        difference = int.from_bytes(previous, "little") ^ int.from_bytes(blob, "little")
+                        delta = zlib.compress(difference.to_bytes(size, "little"), 1)
+                    meta.update(output_size=len(blob), pieces=[[-1, 0, 0, len(delta)]])
+                    compact = json.dumps(meta).encode() + b"\n" + delta
+                    if len(compact) < len(body):
+                        candidate = compact
+                answer = self.post(connection, candidate, candidate is not body)
+                if answer.get("need_full"):
+                    answer = self.post(connection, body)
+                previous, previous_id = (blob, frame_id) if answer.get("compact") else (b"", "")
             except (OSError, ValueError):
-                pass
+                previous, previous_id = b"", ""
 
     def publish_archive(self, key, login, picture, session_start):
         with self.archive_capture_ready:
@@ -476,7 +514,9 @@ class Senders:
                 if not screen_enabled():
                     break
                 try:
-                    self.post(connection, body)
+                    answer = self.post(connection, body)
+                    if answer.get("need_full"):
+                        self.post(connection, body)
                 except (OSError, ValueError):
                     time.sleep(2)
                     break

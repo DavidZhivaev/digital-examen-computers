@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 
+import hashlib
+import zlib
 import fcntl
 import json
 import os
@@ -38,6 +40,7 @@ POLICY = {}
 COUNTER = {"value": 0}
 SPACE = {"frames": 0}
 LOCK = threading.Lock()
+LIVE_LOCK = threading.Lock()
 
 
 def read_secret():
@@ -159,6 +162,39 @@ def store_live(header, blob):
     out.write(blob)
     out.close()
     os.replace(temporary, path)
+
+
+def apply_live(header, blob):
+    with LIVE_LOCK:
+        base = header.get("base")
+        if base:
+            path = os.path.join(LIVE_DIR, safe_name(header["computer"]) + ".webp")
+            try:
+                with open(path, "rb") as source:
+                    previous = source.read()
+            except FileNotFoundError:
+                return False
+            if hashlib.sha256(previous).hexdigest() != base:
+                return False
+            if blob:
+                size = header.get("output_size")
+                if type(size) is not int or not 0 < size <= 4 * 1024 * 1024:
+                    return False
+                limit = max(size, len(previous))
+                difference = zlib.decompressobj().decompress(blob, limit + 1)
+                if len(difference) != limit:
+                    return False
+                pixels = int.from_bytes(previous, "little") ^ int.from_bytes(difference, "little")
+                blob = pixels.to_bytes(limit, "little")[:size]
+                if hashlib.sha256(blob).hexdigest() != header.get("digest"):
+                    return False
+            else:
+                if base != header.get("digest"):
+                    return False
+                os.utime(path, None)
+                return True
+        store_live(header, blob)
+        return True
 
 
 def store_frame(header, blobs):
@@ -316,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if terminal.handle(self, route, query, True, queue_command, safe_name):
             return
-        if route == "/frame":
+        if route in ("/frame", "/frame-compact"):
             self.take_frame()
             return
 
@@ -413,6 +449,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed_computer(self.headers.get("X-De-Computer", "")):
             self.reply(403, {"error": "bad secret"})
             return
+        if self.headers.get("Content-Encoding") == "deflate":
+            decoder = zlib.decompressobj()
+            try:
+                body = decoder.decompress(body, 32 * 1024 * 1024 + 1)
+                if not decoder.eof or decoder.unused_data or len(body) > 32 * 1024 * 1024:
+                    raise ValueError("bad compressed frame")
+            except (ValueError, zlib.error):
+                self.reply(400, {"error": "bad compressed frame"})
+                return
         split = body.find(b"\n")
         if split < 0:
             self.reply(400, {"error": "no header"})
@@ -436,17 +481,18 @@ class Handler(BaseHTTPRequestHandler):
             offset += size
 
         note_seen(header.get("computer", ""))
+        need_full = False
         try:
             if header.get("kind") == "live":
-                store_live(header, blobs[0] if blobs else b"")
+                need_full = not apply_live(header, blobs[0] if blobs else b"")
             else:
                 watch_space()
                 store_frame(header, blobs)
-        except (OSError, IndexError, KeyError) as error:
+        except (OSError, IndexError, KeyError, zlib.error) as error:
             self.reply(500, {"error": str(error)})
             return
 
-        self.reply(200, {"ok": True, "interval": watched_interval(header.get("computer", ""))})
+        self.reply(200, {"ok": True, "compact": 1, "need_full": need_full, "interval": watched_interval(header.get("computer", ""))})
 
     def run_console(self, computer, close_tab=False):
         payload = self.body_json()
