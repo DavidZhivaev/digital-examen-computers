@@ -468,17 +468,6 @@ def main():
             start_pipewire()
             backend = PortalInput(bus, lambda *_: app.quit())
         elif sys.argv[1] == "x11":
-            ask = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "Помощь учителя",
-                                       "Учитель просит разрешить управление этим компьютером. "
-                                       "Он сможет пользоваться мышью, клавиатурой и обмениваться текстом. "
-                                       "Вы сможете завершить помощь в любой момент.")
-            allow = ask.addButton("Разрешить", QtWidgets.QMessageBox.AcceptRole)
-            deny = ask.addButton("Отклонить", QtWidgets.QMessageBox.RejectRole)
-            ask.setDefaultButton(deny)
-            ask.setEscapeButton(deny)
-            ask.exec_()
-            if ask.clickedButton() != allow:
-                raise PortalDenied()
             backend = X11Input()
         else:
             raise OSError("Unknown session type")
