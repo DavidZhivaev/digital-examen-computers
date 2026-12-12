@@ -252,6 +252,17 @@ def is_admin(login):
     return False
 
 
+def session_has_sudo(login):
+    if is_admin(login):
+        return True
+    code, output = run(["sudo", "-n", "-l", "-U", login], 2, env=dict(os.environ, LC_ALL="C"))
+    if code == 0:
+        return True
+    if code == 1 and output.startswith(f"User {login} is not allowed to run sudo on "):
+        return False
+    return None
+
+
 def people():
     with open("/etc/shells") as source:
         shells = {line.strip() for line in source if line.startswith("/")}
