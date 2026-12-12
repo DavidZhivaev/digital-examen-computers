@@ -15,6 +15,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
@@ -52,9 +53,10 @@ def log(message):
 
 def read_mode():
     try:
-        return int(de_common.read_file(MODE_FILE) or "0")
-    except ValueError:
-        return 0
+        with open(MODE_FILE) as source:
+            return int(source.read()), os.fstat(source.fileno()).st_mtime
+    except (OSError, ValueError):
+        return 0, 0.0
 
 
 def xauth_files(login, display):
@@ -426,7 +428,7 @@ class Senders:
         answer = connection.post(body, delta)
         if answer.get("need_full"):
             return answer
-        self.watch = (int(answer.get("interval", 0)), time.monotonic())
+        self.watch = (int(answer.get("interval", 0)), time.time())
         return answer
 
     def live_loop(self):
@@ -462,8 +464,8 @@ class Senders:
                     answer = self.post(connection, body)
                 previous, previous_id = (blob, frame_id) if answer.get("compact") else (b"", "")
                 if MEASURE_TRAFFIC:
-                    log("screen_transfer kind=live baseline=%d sent=%d" %
-                        (len(body), connection.sent_bytes - sent_before))
+                    log("screen_transfer kind=live baseline=%d sent=%d timestamp=%.3f mode=%d" %
+                        (len(body), connection.sent_bytes - sent_before, time.time(), self.watch[0]))
             except (OSError, ValueError):
                 previous, previous_id = b"", ""
 
@@ -560,6 +562,9 @@ def main():
     ready_at = 0
     misses = 0
 
+    captures = ThreadPoolExecutor(max_workers=2)
+    pending = []
+    published = 0.0
     scale_worker = None
     previous_mode = 0
     boot_at = next((int(line.split()[1]) for line in de_common.read_file("/proc/stat").splitlines()
@@ -572,24 +577,31 @@ def main():
         started = time.monotonic()
         if not screen_enabled():
             senders.clear_live()
+            for _, _, job in pending:
+                job.cancel()
+            pending.clear()
             last_key = ""
             time.sleep(1)
             continue
         remote_mode, received_at = senders.watch
-        watched = remote_mode if started - received_at < 6 else read_mode()
+        local_mode, updated_at = read_mode()
+        watched = remote_mode if received_at >= updated_at and time.time() - received_at < 6 else local_mode
         if watched != previous_mode:
             next_live = 0.0
             previous_mode = watched
         live_due = bool(watched and started >= next_live)
         store_due = started >= next_store
         archive_near_live = bool(watched and not live_due and next_live - started < .9)
-        if not live_due and (not store_due or archive_near_live):
+        if not pending and not live_due and (not store_due or archive_near_live):
             deadline = next_live if archive_near_live else (min(next_live, next_store) if watched else next_store)
             time.sleep(min(0.15, deadline - started))
             continue
         session = de_common.screen_session()
         if session is None or session.get("Class") == "greeter":
             senders.clear_live()
+            for _, _, job in pending:
+                job.cancel()
+            pending.clear()
             last_key = ""
             time.sleep(1)
             continue
@@ -620,7 +632,28 @@ def main():
                 scale_worker.start()
             scale_due = time.monotonic() + 30
 
-        picture = grab(session)
+        if watched == 1 and session.get("Type") == "wayland":
+            if live_due and len(pending) < 2:
+                pending.append((started, key, captures.submit(grab, session)))
+                next_live = started + LIVE_INTERVAL
+            ready = [item for item in pending if item[2].done()]
+            pending = [item for item in pending if item not in ready]
+            ready = [item for item in ready if item[1] == key and item[0] > published]
+            if not ready:
+                time.sleep(0.04)
+                continue
+            captured, _, job = ready[-1]
+            picture = job.result()
+            published = captured
+            live_due = True
+        else:
+            if pending:
+                for _, _, job in pending:
+                    job.cancel()
+                pending.clear()
+            picture = grab(session)
+            if live_due:
+                next_live = started + (LIVE_INTERVAL if watched == 1 else WATCH_INTERVAL)
         if picture is None:
             misses += 1
             if misses in (10, 100, 1000):
@@ -633,8 +666,6 @@ def main():
         misses = 0
 
         if live_due:
-            interval = LIVE_INTERVAL if watched == 1 else WATCH_INTERVAL
-            next_live = started + interval
             live_picture = picture.copy()
             live_picture.thumbnail(LIVE_SIZE, Image.BILINEAR)
             pixels = live_picture.tobytes()
