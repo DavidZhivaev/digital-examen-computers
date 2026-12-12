@@ -1,0 +1,237 @@
+"""Start desktop assistance as the active session user and relay only while authorized."""
+import http.client
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import threading
+import time
+import urllib.parse
+from functools import lru_cache
+
+import de_common
+import de_freeze
+
+ID = re.compile(r"[0-9a-f]{64}")
+MAX_FRAME = 4 * 1024 * 1024
+HELPER = "/usr/local/lib/digital-examen/de_support_desktop.py"
+LOCK = threading.Lock()
+CURRENT = None
+
+
+@lru_cache(maxsize=1)
+def wayland_capture_installed():
+    if not shutil.which("pipewire") or not shutil.which("gst-inspect-1.0"):
+        return False
+    return de_common.run(["gst-inspect-1.0", "pipewiresrc"], 3)[0] == 0
+
+
+def available(session):
+    if not session or session.get("Class") != "user" or session.get("LockedHint") != "no":
+        return False
+    if not os.path.isfile(HELPER):
+        return False
+    if session.get("Type") == "x11":
+        return bool(shutil.which("ffmpeg") and shutil.which("kdialog"))
+    if session.get("Type") == "wayland":
+        return wayland_capture_installed()
+    return False
+
+
+def session_matches(session, expected):
+    return session and all(session.get(key) == expected.get(key) for key in ("Id", "Name", "Type", "User")) \
+        and session.get("LockedHint") == "no" and session.get("Active") == "yes"
+
+
+class Transport:
+    def __init__(self, sid):
+        self.target = urllib.parse.urlsplit(de_common.setting("DE_SCREEN_URL"))
+        if self.target.scheme != "https" or not self.target.hostname or self.target.username:
+            raise ValueError("Invalid assistance endpoint")
+        self.query = urllib.parse.urlencode(dict(computer=de_common.computer(), session=sid))
+        self.conn = http.client.HTTPSConnection(self.target.hostname, self.target.port, timeout=4)
+        self.secret = de_common.secret("screen")
+
+    def request(self, action, body=None, raw=False):
+        headers = {"X-De-Secret": self.secret}
+        if body is not None:
+            headers["Content-Type"] = "image/jpeg" if raw else "application/json"
+            if not raw:
+                body = json.dumps(body).encode()
+        self.conn.request("GET" if body is None else "POST",
+                          self.target.path.rstrip("/") + "/support/" + action + "?" + self.query,
+                          body, headers)
+        answer = self.conn.getresponse()
+        data = answer.read(131072)
+        if answer.status != 200:
+            raise OSError("Remote assistance ended")
+        return json.loads(data)
+
+
+class Assistance:
+    def __init__(self, sid, login):
+        self.sid = sid
+        self.login = login
+        self.stop = threading.Event()
+        self.frames = threading.Condition()
+        self.frame = None
+        self.process = None
+        self.active = False
+        self.finished = "unavailable"
+
+    def state(self, transport, **values):
+        return transport.request("state-in", values)["status"]
+
+    def read_output(self):
+        transport = Transport(self.sid)
+        try:
+            while not self.stop.is_set():
+                header = self.process.stdout.read(5)
+                if len(header) != 5:
+                    break
+                kind, length = struct.unpack("!cI", header)
+                if not 0 <= length <= MAX_FRAME or (length == 0 and kind != b"C"):
+                    break
+                data = self.process.stdout.read(length)
+                if len(data) != length:
+                    break
+                if kind == b"F" and self.active:
+                    with self.frames:
+                        self.frame = data
+                        self.frames.notify()
+                elif kind == b"S":
+                    status = data.decode()
+                    if status == "active":
+                        self.active = self.state(transport, status=status) == "active"
+                        if not self.active:
+                            break
+                        self.finished = "closed"
+                    elif status in {"denied", "unavailable", "closed"}:
+                        self.finished = status
+                        break
+                elif kind == b"C" and self.active:
+                    self.state(transport, clipboard=data.decode())
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            transport.conn.close()
+            self.stop.set()
+
+    def upload_frames(self):
+        transport = Transport(self.sid)
+        try:
+            while not self.stop.is_set():
+                with self.frames:
+                    self.frames.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=.5)
+                    frame, self.frame = self.frame, None
+                if frame is not None and not self.stop.is_set():
+                    if transport.request("frame-in", frame, raw=True)["status"] != "active":
+                        self.stop.set()
+        except (OSError, ValueError, http.client.HTTPException):
+            self.stop.set()
+        finally:
+            transport.conn.close()
+
+    def launch(self, session):
+        entry = pwd.getpwnam(self.login)
+        field = "WAYLAND_DISPLAY" if session["Type"] == "wayland" else "DISPLAY"
+        values = de_common.user_env(entry.pw_uid, field) or {}
+        env = de_common.session_env(entry, values)
+        if session["Type"] == "x11" and session.get("Display"):
+            env["DISPLAY"] = session["Display"]
+        if not env.get(field):
+            raise OSError("No display for the active session")
+        env.setdefault("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/{}/bus".format(entry.pw_uid))
+        env.update(QT_QPA_PLATFORM="wayland" if session["Type"] == "wayland" else "xcb",
+                   XDG_SESSION_TYPE=session["Type"],
+                   LANG="ru_RU.UTF-8")
+        self.process = subprocess.Popen(
+            ["/usr/bin/setpriv", "--reuid", str(entry.pw_uid), "--regid", str(entry.pw_gid),
+             "--init-groups", "--no-new-privs", "/usr/bin/python3", "-u", HELPER, session["Type"]],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=env, cwd="/", start_new_session=True,
+        )
+
+    def run(self):
+        global CURRENT
+        transport = None
+        try:
+            transport = Transport(self.sid)
+            if transport.request("poll")["status"] != "pending":
+                return
+            session = de_common.screen_session()
+            if (not available(session) or session.get("Name") != self.login
+                    or de_common.session_has_sudo(self.login) is not False):
+                self.finished = "unavailable"
+                return
+            self.launch(session)
+            threading.Thread(target=self.read_output, daemon=True).start()
+            threading.Thread(target=self.upload_frames, daemon=True).start()
+            verify_privileges_at = time.monotonic() + 10
+            while not self.stop.is_set():
+                reply = transport.request("poll")
+                if (reply["status"] not in {"active", "pending"} or self.stop.is_set() or de_freeze.frozen()
+                        or de_common.read_file(de_common.SCREEN_ENABLED_FILE) == "0"
+                        or not session_matches(de_common.screen_session(), session)):
+                    break
+                if time.monotonic() >= verify_privileges_at:
+                    if de_common.session_has_sudo(self.login) is not False:
+                        break
+                    verify_privileges_at = time.monotonic() + 10
+                if reply["events"] and self.active:
+                    self.process.stdin.write(json.dumps(reply["events"]).encode() + b"\n")
+                    self.process.stdin.flush()
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
+            de_common.log("de-support", "Подключение завершилось: " + type(error).__name__)
+        finally:
+            self.stop.set()
+            if self.process is not None:
+                try:
+                    self.process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    self.process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(self.process.pid, signal.SIGTERM)
+                        self.process.wait(timeout=1)
+                    except ProcessLookupError:
+                        pass
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(self.process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        self.process.wait()
+            if transport is not None:
+                try:
+                    self.state(transport, status=self.finished)
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                finally:
+                    transport.conn.close()
+            with LOCK:
+                if CURRENT is self:
+                    CURRENT = None
+
+
+def start(command):
+    global CURRENT
+    sid, login = command.get("session"), command.get("login")
+    if not isinstance(sid, str) or not ID.fullmatch(sid) or not isinstance(login, str):
+        return
+    with LOCK:
+        if CURRENT is None:
+            CURRENT = Assistance(sid, login)
+            threading.Thread(target=CURRENT.run, daemon=True).start()
+
+
+def close():
+    with LOCK:
+        if CURRENT is not None:
+            CURRENT.stop.set()

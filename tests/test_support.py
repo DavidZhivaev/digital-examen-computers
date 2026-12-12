@@ -1,0 +1,68 @@
+import importlib.util
+import io
+import json
+from pathlib import Path
+import unittest
+
+PATH = Path(__file__).resolve().parents[1] / "screens" / "support.py"
+SPEC = importlib.util.spec_from_file_location("support_receiver", PATH)
+support = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(support)
+
+
+class Handler:
+    def __init__(self, value=None, server=False):
+        data = json.dumps(value).encode() if value is not None else b""
+        self.headers = {"Content-Length": str(len(data))}
+        self.rfile = io.BytesIO(data)
+        self.server = server
+
+    def allowed(self, _command):
+        return self.server
+
+    def reply(self, status, value):
+        self.status = status
+        self.value = value
+
+
+class SupportTests(unittest.TestCase):
+    def setUp(self):
+        support.SESSIONS.clear()
+        self.commands = []
+
+    def request(self, action, *, value=None, computer="1k-101-1", owner="a" * 64, session="",
+                server=True, agent=None):
+        handler = Handler(value, server)
+        query = {"computer": [computer], "owner": [owner], "session": [session]}
+        post = action in {"open", "input", "state-in", "close"}
+        assert support.handle(handler, "/support/" + action, query, post,
+                              lambda name, command: self.commands.append((name, command)), lambda name: name,
+                              lambda name: name == agent)
+        return handler.status, handler.value
+
+    def test_consent_and_session_binding(self):
+        status, opened = self.request("open", value={"login": "student"})
+        self.assertEqual(status, 200)
+        sid = opened["session"]
+        self.assertEqual(self.commands[0][1]["login"], "student")
+        events = {"seq": 1, "events": [{"kind": "key", "code": "KeyA", "down": True}]}
+        self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
+        self.assertEqual(self.request("state-in", value={"status": "active"}, session=sid)[0], 403)
+        self.assertEqual(self.request("state-in", value={"status": "active"}, session=sid,
+                                      agent="1k-101-1")[1]["status"], "active")
+        self.assertEqual(self.request("input", value=events, session=sid, owner="b" * 64)[0], 404)
+        self.assertEqual(self.request("input", value=events, session=sid)[0], 200)
+        self.assertEqual(self.request("input", value=events, session=sid)[0], 200)
+        self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], events["events"])
+        self.assertEqual(self.request("close", session=sid)[1]["status"], "closed")
+        self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [])
+        self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
+
+    def test_one_pending_prompt_and_lease_expiry(self):
+        sid = self.request("open", value={"login": "student"})[1]["session"]
+        self.assertEqual(self.request("open", value={"login": "student"}, owner="b" * 64)[0], 409)
+        support.SESSIONS[sid].touched -= support.LEASE + 1
+        self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["status"], "expired")
+        privacy = self.request("state", session=sid)[1]
+        self.assertIsNone(privacy["clipboard"])
+        self.assertEqual(self.request("open", value={"login": "student"}, owner="b" * 64)[0], 200)
