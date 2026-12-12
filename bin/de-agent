@@ -186,6 +186,19 @@ def first_number(path):
         return None
 
 
+def installed_release():
+    path = "/var/lib/digital-examen/installed-revision"
+    try:
+        with open(path) as source:
+            revision = source.read(41).strip()
+            updated = int(os.fstat(source.fileno()).st_mtime)
+    except OSError:
+        return {}
+    if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
+        return {}
+    return {"agent_revision": revision, "agent_updated_at": updated}
+
+
 def stats_loop():
     previous_cpu = cpu_sample()
     previous_net = network_bytes()
@@ -249,6 +262,7 @@ def stats_loop():
         try:
             de_common.send_json(URL.rstrip("/") + "/stats", {
                 "computer": COMPUTER,
+                **installed_release(),
                 "disk_free": free_disk,
                 "disk_total": total_disk,
                 "memory_free": free_memory,
