@@ -409,19 +409,7 @@ class Desktop(QtCore.QObject):
             self.backend.flush()
 
     def run(self):
-        tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon.fromTheme("preferences-desktop-remote-desktop"), self)
-        tray.setToolTip("Digital Examen — удалённая помощь включена")
-        menu = QtWidgets.QMenu()
-        menu.addAction("Остановить управление", self.app.quit)
-        tray.setContextMenu(menu)
         fallback = None
-        if QtWidgets.QSystemTrayIcon.isSystemTrayAvailable() and not tray.icon().isNull():
-            tray.show()
-        else:
-            fallback = QtWidgets.QPushButton("Остановить управление Digital Examen")
-            fallback.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.WindowStaysOnTopHint)
-            fallback.clicked.connect(self.app.quit)
-            fallback.show()
         self.capture = self.backend.capture()
         threading.Thread(target=self.input, daemon=True).start()
         threading.Thread(target=self.frames, daemon=True).start()
