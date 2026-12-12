@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 import space
 import terminal
+import support
 
 DATA_DIR = os.environ.get("DE_SCREEN_DATA", "/data/digital-examen/screens")
 LIVE_DIR = os.environ.get("DE_SCREEN_LIVE", "/run/digital-examen/live")
@@ -337,6 +338,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def support_device(self, computer):
+        sent = self.headers.get("X-De-Secret", "")
+        return any(same(sent, secret) for secret in computer_secrets(computer) or [])
+
     def body_json(self, limit=1024 * 1024):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > limit:
@@ -350,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
         route = urlparse(self.path).path.rstrip("/")
         query = parse_qs(urlparse(self.path).query)
 
+        if support.handle(self, route, query, True, queue_command, safe_name, self.support_device):
+            return
         if terminal.handle(self, route, query, True, queue_command, safe_name):
             return
         if route in ("/frame", "/frame-compact"):
@@ -530,6 +537,8 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         parts = parsed.path.strip("/").split("/")
 
+        if support.handle(self, parsed.path.rstrip("/"), query, False, queue_command, safe_name, self.support_device):
+            return
         if terminal.handle(self, parsed.path.rstrip("/"), query, False, queue_command, safe_name):
             return
 
