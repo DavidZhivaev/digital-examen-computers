@@ -360,6 +360,12 @@ class Desktop(QtCore.QObject):
         if isinstance(self.backend, X11Input):
             self.backend.flush()
 
+    def send_clipboard(self):
+        if not self.stopped.is_set() and not self.awaiting_clipboard:
+            text = self.clipboard()
+            if text is not None:
+                output(b"C", text[:8192])
+
     def apply(self, events):
         if self.awaiting_clipboard:
             return
@@ -387,9 +393,7 @@ class Desktop(QtCore.QObject):
             elif kind == "release":
                 self.release()
             elif kind == "copy":
-                text = self.clipboard()
-                if text is not None:
-                    output(b"C", text[:8192])
+                QtCore.QTimer.singleShot(150, self.send_clipboard)
             elif kind == "paste" and isinstance(event.get("text"), str):
                 written = self.clipboard(event["text"][:8192])
                 if written and event.get("insert") is True:
@@ -408,13 +412,13 @@ class Desktop(QtCore.QObject):
         tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon.fromTheme("preferences-desktop-remote-desktop"), self)
         tray.setToolTip("Digital Examen — удалённая помощь включена")
         menu = QtWidgets.QMenu()
-        menu.addAction("Завершить помощь", self.app.quit)
+        menu.addAction("Остановить управление", self.app.quit)
         tray.setContextMenu(menu)
         fallback = None
         if QtWidgets.QSystemTrayIcon.isSystemTrayAvailable() and not tray.icon().isNull():
             tray.show()
         else:
-            fallback = QtWidgets.QPushButton("Завершить помощь Digital Examen")
+            fallback = QtWidgets.QPushButton("Остановить управление Digital Examen")
             fallback.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.WindowStaysOnTopHint)
             fallback.clicked.connect(self.app.quit)
             fallback.show()
