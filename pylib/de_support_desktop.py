@@ -440,6 +440,17 @@ class Desktop(QtCore.QObject):
         output(b"S", self.status)
 
 
+def start_pipewire():
+    socket = os.path.join(os.environ["XDG_RUNTIME_DIR"], "pipewire-0")
+    if os.path.exists(socket):
+        return
+    systemctl = ["/usr/bin/systemctl", "--user"]
+    options = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=True)
+    # A user manager that was running before the RPM transaction may not know these units yet.
+    subprocess.run(systemctl + ["daemon-reload"], **options)
+    subprocess.run(systemctl + ["start", "pipewire.socket", "pipewire.service"], **options)
+
+
 def main():
     app = QtWidgets.QApplication(["Digital Examen"])
     app.setApplicationName("Digital Examen")
@@ -450,9 +461,7 @@ def main():
     backend = None
     try:
         if sys.argv[1] == "wayland":
-            if not os.path.exists(os.path.join(os.environ["XDG_RUNTIME_DIR"], "pipewire-0")):
-                subprocess.run(["/usr/bin/systemctl", "--user", "start", "pipewire.socket"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=True)
+            start_pipewire()
             backend = PortalInput(bus, lambda *_: app.quit())
         elif sys.argv[1] == "x11":
             ask = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "Помощь учителя",

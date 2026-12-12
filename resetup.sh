@@ -8,10 +8,16 @@ config=/etc/digital-examen
 image=$state/secure.img
 mountpoint=$state/secure
 mapper=/dev/mapper/de-secure
-remove=${1:-}
+remove=
+setup_mode=
 
 [ "$(id -u)" = 0 ] || { echo "Запустите sudo sh resetup.sh" >&2; exit 1; }
-case "$remove" in ""|--remove) ;; *) exit 2 ;; esac
+case "${1:-}" in
+    "") ;;
+    --remove) remove=--remove ;;
+    --no-reboot) setup_mode=--no-reboot ;;
+    *) echo "Использование: sudo sh resetup.sh [--no-reboot | --remove]" >&2; exit 2 ;;
+esac
 
 if ! findmnt -rn -o TARGET | awk -v mount="$mountpoint" -v state="$state" '
     $0 != mount && ($0 == state || index($0, state "/") == 1 ||
@@ -52,8 +58,9 @@ if [ -e "$image" ] || [ -L "$image" ] || [ -e "$mapper" ] || mountpoint -q "$mou
 fi
 
 if [ -z "$remove" ] && [ "$here" != "$repo" ] && [ -d "$repo/.git" ]; then
-    git -C "$repo" fetch --no-tags "$here" HEAD
-    git -C "$repo" merge --ff-only FETCH_HEAD
+    usb_revision=$(git -c safe.directory="$here" -C "$here" rev-parse --verify HEAD)
+    git -c safe.directory="$here" -C "$repo" fetch --no-tags --no-write-fetch-head "$here" "$usb_revision"
+    git -C "$repo" merge --ff-only "$usb_revision"
     cmp -s "$here/setup.sh" "$repo/setup.sh" || {
         echo "Версии setup.sh различаются. Обновите $repo и повторите." >&2
         exit 1
@@ -260,6 +267,11 @@ if [ "$remove" = --remove ]; then
 fi
 
 if [ -d "$repo/.git" ]; then
-    exec sh "$repo/setup.sh"
+    here=$repo
 fi
-exec sh "$here/setup.sh"
+if [ -n "$setup_mode" ]; then
+    set -- "$setup_mode"
+else
+    set --
+fi
+exec sh "$here/setup.sh" "$@"

@@ -163,7 +163,8 @@ def main():
         return 1
 
     if done.returncode != 0:
-        log("переустановка вернула код %d" % done.returncode)
+        details = done.stdout.decode("utf-8", "replace").strip()
+        log("переустановка вернула код %d: %s" % (done.returncode, details[-2000:]))
         return 1
 
     with open(applied_file + ".new", "w") as output:

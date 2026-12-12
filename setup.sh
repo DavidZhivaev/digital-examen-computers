@@ -7,6 +7,11 @@ config=/etc/digital-examen/computers.conf
 state=/var/lib/digital-examen
 
 [ "$(id -u)" = 0 ] || { echo "Запустите sudo sh setup.sh" >&2; exit 1; }
+case "${1:-}" in
+    ""|--update|--no-reboot) ;;
+    *) echo "Использование: sudo sh run.sh [--no-reboot]" >&2; exit 2 ;;
+esac
+
 
 if [ -e /etc/sddm.conf.d/90-digital-examen.conf ] ||
    [ -e /etc/systemd/system/de-secure.service ] ||
@@ -35,9 +40,7 @@ if [ "$here" != "$repo" ]; then
 fi
 
 sh "$here/bin/de-deps"
-if [ "${1:-}" != --update ]; then
-    sh "$here/bin/de-pipewire-install" "$here/config/pipewire-rpms"
-fi
+sh "$here/bin/de-pipewire-install" "$here/config/pipewire-rpms"
 sh "$here/bin/de-inspect-install" "$here/config/inspection-requirements.txt"
 install -d -m 0755 /etc/digital-examen /usr/local/lib/digital-examen
 install -d -m 0700 "$state" "$state/screen-queue"
@@ -133,7 +136,9 @@ mv -f "$manifest" "$state/installed-files"
 git -C "$repo" rev-parse HEAD > "$state/installed-revision.new"
 mv -f "$state/installed-revision.new" "$state/installed-revision"
 
-if [ "${1:-}" != --update ]; then
+if [ "${1:-}" = --no-reboot ] || [ "${DE_INSTALL_REBOOT:-1}" = 0 ]; then
+    echo "Установка завершена. Автоматическая перезагрузка отключена."
+elif [ "${1:-}" != --update ]; then
     echo "Установка завершена. Перезагрузка компьютера."
     systemctl --no-block reboot
 fi
