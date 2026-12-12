@@ -24,17 +24,20 @@ if [ "$here" != "$repo" ]; then
         [ ! -e "$repo" ] || { echo "Каталог $repo уже занят" >&2; exit 1; }
         git -c safe.directory="$here" clone --no-local -- "$here" "$repo"
         git -C "$repo" remote set-url origin https://github.com/DavidZhivaev/digital-examen-computers.git
-    elif [ ! -f "$state/installed-revision" ]; then
-        # An interrupted install may have left an older copy under /opt.
-        git -c safe.directory="$here" -C "$repo" fetch --no-tags "$here" HEAD
-        if ! git -C "$repo" merge-base --is-ancestor FETCH_HEAD HEAD; then
-            git -C "$repo" merge --ff-only FETCH_HEAD
+    elif [ "${1:-}" != --update ] || [ ! -f "$state/installed-revision" ]; then
+        usb_revision=$(git -c safe.directory="$here" -C "$here" rev-parse --verify HEAD)
+        git -c safe.directory="$here" -C "$repo" fetch --no-tags --no-write-fetch-head "$here" "$usb_revision"
+        if ! git -C "$repo" merge-base --is-ancestor "$usb_revision" HEAD; then
+            git -C "$repo" merge --ff-only "$usb_revision"
         fi
     fi
     exec sh "$repo/setup.sh" "$@"
 fi
 
 sh "$here/bin/de-deps"
+if [ "${1:-}" != --update ]; then
+    sh "$here/bin/de-pipewire-install" "$here/config/pipewire-rpms"
+fi
 sh "$here/bin/de-inspect-install" "$here/config/inspection-requirements.txt"
 install -d -m 0755 /etc/digital-examen /usr/local/lib/digital-examen
 install -d -m 0700 "$state" "$state/screen-queue"
@@ -54,7 +57,7 @@ done
 for script in "$here"/bin/de "$here"/bin/de-*; do
     name=${script##*/}
     case "$name" in
-        de-deps|de-inspect-install) ;;
+        de-deps|de-inspect-install|de-pipewire-install) ;;
         de|de-note-command|de-tabs-native) put 0755 "$script" "/usr/local/bin/$name" ;;
         *) put 0750 "$script" "/usr/local/sbin/$name" ;;
     esac
