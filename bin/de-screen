@@ -152,7 +152,7 @@ def grab_wayland(login, session_id):
                 env["XDG_CONFIG_HOME"] = os.path.join(state, "config")
                 env["XDG_CACHE_HOME"] = os.path.join(state, "cache")
                 if WAYLAND_ENV.get("full_data") != key:
-                    env["XDG_DATA_HOME"] = env["XDG_DATA_DIRS"] = os.path.join(state, "data")
+                    env["XDG_DATA_DIRS"] = os.path.join(state, "data")
         except OSError:
             pass
         WAYLAND_ENV.update(key=key, expires=now + 15, env=env)
@@ -162,6 +162,7 @@ def grab_wayland(login, session_id):
             os.chown(folder, entry.pw_uid, entry.pw_gid)
             env.setdefault("XDG_CONFIG_HOME", folder)
             env.setdefault("XDG_CACHE_HOME", folder)
+            env["XDG_DATA_HOME"] = folder
             formats = ("png",) if WAYLAND_ENV.get("png_only") == key else ("bmp", "png")
             for image_format in formats:
                 shot = os.path.join(folder, "screen." + image_format)
@@ -185,7 +186,6 @@ def grab_wayland(login, session_id):
     if "XDG_DATA_DIRS" in WAYLAND_ENV["env"]:
         WAYLAND_ENV["full_data"] = key
         WAYLAND_ENV["env"].pop("XDG_DATA_DIRS")
-        WAYLAND_ENV["env"].pop("XDG_DATA_HOME")
     return None
 
 

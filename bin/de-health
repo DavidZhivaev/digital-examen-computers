@@ -24,7 +24,7 @@ done
 for source in "$repo"/bin/de "$repo"/bin/de-*; do
     name=${source##*/}
     case "$name" in
-        de-deps|de-inspect-install) continue ;;
+        de-deps|de-inspect-install|de-pipewire-install) continue ;;
         de|de-note-command|de-tabs-native) target="/usr/local/bin/$name" ;;
         *) target="/usr/local/sbin/$name" ;;
     esac
