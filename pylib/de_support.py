@@ -143,6 +143,7 @@ class Assistance:
         self.sid = sid
         self.login = login
         self.stop = threading.Event()
+        self.closed = threading.Event()
         self.frames = threading.Condition()
         self.frame = None
         self.frame_version = 0
@@ -314,7 +315,7 @@ class Assistance:
         try:
             transport = Transport(self.sid)
             opening = transport.request("poll")
-            if opening["status"] != "pending":
+            if opening["status"] != "pending" or self.stop.is_set() or de_freeze.frozen():
                 return
             session = de_common.screen_session()
             if (not available(session) or session.get("Name") != self.login
@@ -392,6 +393,7 @@ class Assistance:
             with LOCK:
                 if CURRENT is self:
                     CURRENT = None
+            self.closed.set()
 
 
 def start(command):
@@ -400,12 +402,15 @@ def start(command):
     if not isinstance(sid, str) or not ID.fullmatch(sid) or not isinstance(login, str):
         return
     with LOCK:
-        if CURRENT is None:
+        if CURRENT is None and not de_freeze.frozen():
             CURRENT = Assistance(sid, login)
             threading.Thread(target=CURRENT.run, daemon=True).start()
 
 
-def close():
+def close(wait=0):
     with LOCK:
-        if CURRENT is not None:
-            CURRENT.stop.set()
+        current = CURRENT
+        if current is not None:
+            current.stop.set()
+    if current is not None and wait:
+        current.closed.wait(wait)

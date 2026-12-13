@@ -1,4 +1,5 @@
 [Unit]
+ConditionPathExists=!/var/lib/digital-examen/frozen
 Description=Clear stale Chromium profile locks after hostname changes
 After=local-fs.target
 Before=display-manager.service
