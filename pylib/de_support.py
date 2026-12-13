@@ -206,20 +206,24 @@ class Assistance:
             threading.Thread(target=self.read_output, daemon=True).start()
             threading.Thread(target=self.upload_frames, daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
-            failures = 0
+            disconnected_at = None
             while not self.stop.is_set():
                 try:
                     reply = transport.request("poll")
-                    failures = 0
+                    disconnected_at = None
                 except (OSError, http.client.HTTPException):
                     transport.conn.close()
-                    failures += 1
-                    if self.active and failures == 1:
-                        self.process.stdin.write(b'[{"kind":"release"}]\n')
-                        self.process.stdin.flush()
-                    if failures >= 3:
+                    now = time.monotonic()
+                    if disconnected_at is None:
+                        disconnected_at = now
+                        if self.active:
+                            self.process.stdin.write(b'[{"kind":"release"}]\n')
+                            self.process.stdin.flush()
+                    if (now - disconnected_at >= 25 or de_freeze.frozen()
+                            or de_common.read_file(de_common.SCREEN_ENABLED_FILE) == "0"
+                            or not session_matches(de_common.screen_session(), session)):
                         break
-                    self.stop.wait(.2)
+                    self.stop.wait(.5)
                     continue
                 if (reply["status"] not in {"active", "pending"} or self.stop.is_set() or de_freeze.frozen()
                         or de_common.read_file(de_common.SCREEN_ENABLED_FILE) == "0"

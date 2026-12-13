@@ -402,18 +402,25 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if route == "/stats":
-            if not self.allowed_computer(self.headers.get("X-De-Computer", "")):
+            computer = self.headers.get("X-De-Computer", "")
+            if not self.allowed_computer(computer):
                 self.reply(403, {"error": "bad secret"})
                 return
             payload = self.body_json()
             if payload is None:
                 self.reply(400, {"error": "bad json"})
                 return
-            computer = safe_name(payload.get("computer", ""))
-            if computer:
-                payload["time"] = int(time.time())
-                with LOCK:
-                    STATS[computer] = payload
+            if safe_name(payload.get("computer", "")) != computer:
+                self.reply(403, {"error": "wrong computer"})
+                return
+            reported_at = time.monotonic()
+            payload["time"] = int(time.time())
+            uptime = payload.get("uptime")
+            with LOCK:
+                previous_uptime = STATS.get(computer, {}).get("uptime")
+                STATS[computer] = payload
+            if type(uptime) is int and type(previous_uptime) is int and uptime + 2 < previous_uptime:
+                support.computer_restarted(computer, reported_at)
             self.reply(200, {"ok": True})
             return
 
