@@ -188,6 +188,9 @@ class Session:
             pass
         finally:
             self.close()
+            connection = getattr(TRANSPORT, 'connection', None)
+            if connection is not None:
+                connection.close()
 
     def input_loop(self):
         last_contact = time.monotonic()
@@ -214,6 +217,9 @@ class Session:
                     self.stop.wait(1)
         finally:
             self.close()
+            connection = getattr(TRANSPORT, 'connection', None)
+            if connection is not None:
+                connection.close()
 
     def start(self):
         threading.Thread(target=self.read_loop, daemon=True).start()
@@ -231,7 +237,6 @@ class Session:
                         connection.sock.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-                connection.close()
             self.connections.clear()
             try:
                 os.killpg(self.pid, signal.SIGHUP)

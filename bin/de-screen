@@ -461,13 +461,15 @@ class Senders:
                     if len(compact) < len(body):
                         candidate = compact
                 sent_before = connection.sent_bytes
+                sending_at = time.monotonic()
                 answer = self.post(connection, candidate, candidate is not body)
                 if answer.get("need_full"):
                     answer = self.post(connection, body)
                 previous, previous_id = (blob, frame_id) if answer.get("compact") else (b"", "")
                 if MEASURE_TRAFFIC:
-                    log("screen_transfer kind=live baseline=%d sent=%d timestamp=%.3f mode=%d" %
-                        (len(body), connection.sent_bytes - sent_before, time.time(), self.watch[0]))
+                    log("screen_transfer kind=live baseline=%d sent=%d timestamp=%.3f mode=%d post_ms=%.0f" %
+                        (len(body), connection.sent_bytes - sent_before, time.time(), self.watch[0],
+                         (time.monotonic() - sending_at) * 1000))
             except (OSError, ValueError):
                 previous, previous_id = b"", ""
 
@@ -598,6 +600,9 @@ def main():
             deadline = next_live if archive_near_live else (min(next_live, next_store) if watched else next_store)
             time.sleep(min(0.15, deadline - started))
             continue
+        if pending and not (live_due and len(pending) < 2) and not any(job.done() for _, _, job in pending):
+            time.sleep(0.04)
+            continue
         session = de_common.screen_session()
         if session is None or session.get("Class") == "greeter":
             senders.clear_live()
@@ -646,6 +651,9 @@ def main():
                 continue
             captured, _, job = ready[-1]
             picture = job.result()
+            if MEASURE_TRAFFIC:
+                log("screen_capture elapsed_ms=%.0f ok=%d" %
+                    ((time.monotonic() - captured) * 1000, picture is not None))
             published = captured
             live_due = True
         else:
