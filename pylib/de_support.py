@@ -2,12 +2,14 @@
 import base64
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import pwd
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sysconfig
@@ -77,7 +79,16 @@ class Transport:
     def path(self, action):
         return self.target.path.rstrip("/") + "/support/" + action + "?" + self.query
 
-    def open_stream(self):
+    def open_stream(self, route=""):
+        if route:
+            host, _, port = route.rpartition(":")
+            try:
+                address = (str(ipaddress.ip_address(host)), int(port))
+                if not 1 <= address[1] <= 65535:
+                    raise ValueError("Invalid stream port")
+            except ValueError as error:
+                raise OSError("Invalid frame stream route") from error
+            self.conn._create_connection = lambda _, timeout, source=None: socket.create_connection(address, timeout, source)
         key = base64.b64encode(os.urandom(16)).decode()
         expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         headers = {"X-De-Secret": self.secret, "Connection": "Upgrade", "Upgrade": "websocket",
@@ -184,7 +195,7 @@ class Assistance:
             frame, self.frame = self.frame, None
             return frame
 
-    def stream_frames(self):
+    def stream_frames(self, route):
         transport = Transport(self.sid)
         base = acknowledged = self.frame_version
         sent = 0
@@ -197,7 +208,7 @@ class Assistance:
                 frame = self.take_frame()
             if self.stop.is_set():
                 return
-            transport.open_stream()
+            transport.open_stream(route)
             while not self.stop.is_set():
                 now = time.monotonic()
                 if self.frame_version > acknowledged:
@@ -227,10 +238,14 @@ class Assistance:
                     self.frame = frame or previous or None
         return confirmed
 
-    def upload_frames(self, stream=False):
-        if stream:
-            while not self.stop.is_set() and self.stream_frames():
+    def upload_frames(self, stream=False, route=""):
+        while stream and not self.stop.is_set():
+            if self.stream_frames(route):
                 self.stop.wait(.2)
+            elif route:
+                route = ""
+            else:
+                break
         if self.stop.is_set():
             return
         transport = Transport(self.sid)
@@ -296,7 +311,8 @@ class Assistance:
                 return
             self.launch(session)
             threading.Thread(target=self.read_output, daemon=True).start()
-            threading.Thread(target=self.upload_frames, args=(opening.get("frame_socket") == 1,), daemon=True).start()
+            stream = opening.get("frame_socket") == 1
+            threading.Thread(target=self.upload_frames, args=(stream, opening.get("frame_route", "")), daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
             disconnected_at = None
             while not self.stop.is_set():

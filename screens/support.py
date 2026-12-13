@@ -3,6 +3,7 @@ from collections import deque
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import struct
@@ -15,6 +16,7 @@ FRAME_LIMIT = 4 * 1024 * 1024
 LEASE = 90
 PROMPT_LIMIT = 65
 SESSION_LIMIT = 30 * 60
+FRAME_ROUTE = os.environ.get("DE_SUPPORT_FRAME_ROUTE", "")
 
 
 class Session:
@@ -294,7 +296,8 @@ def get_events(state):
         state.expire(time.monotonic())
     events = list(state.events)
     state.events.clear()
-    return dict(status=state.status, events=events, frame_stream=1, frame_socket=1, frame_version=state.version)
+    return dict(status=state.status, events=events, frame_stream=1, frame_socket=1,
+                frame_version=state.version, frame_route=FRAME_ROUTE)
 
 
 def push_input(state, payload):
