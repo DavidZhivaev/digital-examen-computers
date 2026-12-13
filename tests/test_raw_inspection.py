@@ -325,6 +325,7 @@ class RawInspectionTests(unittest.TestCase):
     def test_server_error_page_is_only_used_for_main_document(self):
         with patch.object(de_inspection.error_html, "get", return_value=b"school error"):
             self.assertEqual(de_inspection.error_page("example.org", 503, "text/html", "document"), b"school error")
+            self.assertEqual(de_inspection.error_page("example.org", 503, "text/html", "document", "POST"), b"")
             for destination in ("empty", "iframe", "script", ""):
                 self.assertEqual(de_inspection.error_page("example.org", 503, "text/html", destination), b"")
 

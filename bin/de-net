@@ -632,7 +632,8 @@ def inspect_http(client, upstream, data, host, port, trusted=False):
     with FinalHTTPResponse(upstream, method=method.decode("ascii")) as reply:
         reply.begin()
         destination = request_fields.get(b"sec-fetch-dest", b"").decode("latin-1")
-        page = de_inspection.error_page(host, reply.status, reply.headers.get("Content-Type", ""), destination)
+        page = de_inspection.error_page(host, reply.status, reply.headers.get("Content-Type", ""), destination,
+                                        method.decode("ascii"))
         if page:
             head = (f"HTTP/1.1 {reply.status} Server Error\r\n"
                     "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
