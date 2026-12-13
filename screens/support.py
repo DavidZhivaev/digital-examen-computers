@@ -3,6 +3,7 @@ from collections import deque
 import json
 import re
 import secrets
+import struct
 import threading
 import time
 import zlib
@@ -24,6 +25,7 @@ class Session:
         self.status = "pending"
         self.frame = self.previous_frame = b""
         self.delta = b""
+        self.upload = None
         self.version = 0
         self.events = deque()
         self.input_seq = 0
@@ -160,6 +162,77 @@ def uploaded_frame(headers, state, payload):
         return b""
 
 
+def store_frame(state, frame, delta):
+    if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+        return False
+    state.previous_frame, state.frame = state.frame, frame
+    state.delta = delta
+    state.version += 1
+    return True
+
+
+def stream_packets(source):
+    buffer = bytearray()
+    while True:
+        line = source.readline(128)
+        if not line.endswith(b"\r\n"):
+            raise ValueError("Incomplete frame stream")
+        size = int(line.split(b";", 1)[0], 16)
+        if not 0 <= size <= FRAME_LIMIT + 8:
+            raise ValueError("Invalid frame stream chunk size")
+        if size == 0:
+            return
+        chunk = source.read(size)
+        if len(chunk) != size or source.read(2) != b"\r\n":
+            raise ValueError("Incomplete frame stream chunk")
+        buffer.extend(chunk)
+        while len(buffer) >= 8:
+            length, restored = struct.unpack_from("!II", buffer)
+            if length > FRAME_LIMIT or restored > FRAME_LIMIT or (restored and not length):
+                raise ValueError("Invalid frame stream packet size")
+            end = length + 8
+            if len(buffer) < end:
+                break
+            payload = bytes(buffer[8:end])
+            del buffer[:end]
+            yield payload, restored
+
+
+def receive_stream(handler, computer, sid):
+    marker = object()
+    handler.close_connection = True
+    if handler.headers.get("Transfer-Encoding", "").lower() != "chunked":
+        raise ValueError("Frame stream requires chunked transfer")
+    with CHANGED:
+        state = SESSIONS.get(sid)
+        if state is None or state.computer != computer or state.status != "active":
+            raise KeyError()
+        state.upload = marker
+    handler.connection.settimeout(8)
+    base = None
+    try:
+        for payload, restored in stream_packets(handler.rfile):
+            with CHANGED:
+                state.expire(time.monotonic())
+                if state.status != "active" or state.upload is not marker:
+                    break
+                if not payload:
+                    continue
+                frame = payload
+                if restored:
+                    headers = {"X-De-Frame-Delta": str(base), "X-De-Frame-Length": str(restored)}
+                    frame = uploaded_frame(headers, state, payload)
+                if not store_frame(state, frame, payload if restored else b""):
+                    raise ValueError("Invalid frame stream image")
+                base = state.version
+                CHANGED.notify_all()
+    finally:
+        with CHANGED:
+            if state.upload is marker:
+                state.upload = None
+    handler.reply(200, {"status": state.status})
+
+
 def get_events(state):
     deadline = time.monotonic() + 1
     while state.status in LIVE and not state.events:
@@ -170,7 +243,7 @@ def get_events(state):
         state.expire(time.monotonic())
     events = list(state.events)
     state.events.clear()
-    return dict(status=state.status, events=events)
+    return dict(status=state.status, events=events, frame_stream=1, frame_version=state.version)
 
 
 def push_input(state, payload):
@@ -203,7 +276,7 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
         return query.get(key, [default])[0]
 
     action = route[len("/support/"):]
-    agent = action in {"poll", "frame-in", "state-in"}
+    agent = action in {"poll", "frame-in", "frame-stream", "state-in"}
     computer, owner, sid = param("computer"), param("owner"), param("session")
     allowed = device_allowed(computer) if agent else handler.allowed(True)
     if not safe_name(computer) or computer != safe_name(computer) or not allowed:
@@ -212,6 +285,9 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
         return True
     attachment = "" if agent else param("attachment", "")
     try:
+        if post and action == "frame-stream":
+            receive_stream(handler, computer, sid)
+            return True
         # Read socket bodies before acquiring the shared state lock.
         payload = None
         if post and action in {"open", "input", "state-in", "frame-in"}:
@@ -263,12 +339,11 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                 elif action == "frame-in" and post:
                     if state.status == "active":
                         frame = uploaded_frame(handler.headers, state, payload)
-                        if frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9"):
-                            state.previous_frame, state.frame = state.frame, frame
-                            state.delta = payload if handler.headers.get("X-De-Frame-Delta") else b""
-                            state.version += 1
+                        delta = bool(handler.headers.get("X-De-Frame-Delta"))
+                        if store_frame(state, frame, payload if delta else b""):
+                            state.upload = None
                             answer["frame_version"] = state.version
-                        elif handler.headers.get("X-De-Frame-Delta"):
+                        elif delta:
                             answer["need_full"] = True
                 elif action == "state-in" and post:
                     value = payload.get("status")
@@ -291,6 +366,6 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
         handler.reply(404, {"error": "Подключение завершилось"})
     except (ValueError, TypeError) as error:
         handler.reply(409, {"error": str(error)})
-    except (BrokenPipeError, ConnectionResetError):
+    except (BrokenPipeError, ConnectionResetError, TimeoutError):
         pass
     return True

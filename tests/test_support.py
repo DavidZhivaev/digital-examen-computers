@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import struct
 from pathlib import Path
 import unittest
 
@@ -57,6 +58,13 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("close", session=sid)[1]["status"], "closed")
         self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [])
         self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
+
+    def test_frame_packets_cross_http_chunk_boundaries(self):
+        first = struct.pack("!II", 3, 0) + b"jpg"
+        second = struct.pack("!II", 2, 3) + b"xx"
+        chunks = [first[:5], first[5:] + struct.pack("!II", 0, 0) + second[:3], second[3:]]
+        stream = io.BytesIO(b"".join(b"%x\r\n%s\r\n" % (len(chunk), chunk) for chunk in chunks) + b"0\r\n\r\n")
+        self.assertEqual(list(support.stream_packets(stream)), [(b"jpg", 0), (b"", 0), (b"xx", 3)])
 
     def test_repeated_open_reuses_session_without_another_prompt(self):
         payload = {"login": "student", "request_id": "c" * 32}
