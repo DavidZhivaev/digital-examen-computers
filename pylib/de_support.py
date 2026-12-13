@@ -86,6 +86,10 @@ class Transport:
         packet = struct.pack("!II", len(payload), length) + payload
         self.conn.send(('%x\r\n' % len(packet)).encode() + packet + b'\r\n')
 
+    def finish_stream(self):
+        self.conn.send(b"0\r\n\r\n")
+        self.conn.getresponse().read(1024)
+
     def request(self, action, body=None, raw=False, delta=None):
         headers = {"X-De-Secret": self.secret}
         if delta is not None:
@@ -170,6 +174,7 @@ class Assistance:
         deadline = time.monotonic() + 4
         previous = b""
         frame = None
+        confirmed = False
         try:
             while frame is None and not self.stop.is_set():
                 frame = self.take_frame()
@@ -180,6 +185,7 @@ class Assistance:
                 now = time.monotonic()
                 if self.frame_version > acknowledged:
                     acknowledged = self.frame_version
+                    confirmed = True
                     deadline = now + 4
                 if acknowledged < base + sent and now >= deadline:
                     break
@@ -193,6 +199,8 @@ class Assistance:
                     previous = frame
                     sent += 1
                 frame = self.take_frame()
+            if self.stop.is_set() and confirmed:
+                transport.finish_stream()
         except (OSError, http.client.HTTPException):
             pass
         finally:
@@ -200,10 +208,12 @@ class Assistance:
             with self.frames:
                 if self.frame is None:
                     self.frame = frame or previous or None
+        return confirmed
 
     def upload_frames(self, stream=False):
         if stream:
-            self.stream_frames()
+            while not self.stop.is_set() and self.stream_frames():
+                self.stop.wait(.2)
         if self.stop.is_set():
             return
         transport = Transport(self.sid)
