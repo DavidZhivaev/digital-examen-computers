@@ -66,6 +66,19 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("open", value=payload, owner="b" * 64)[0], 409)
         self.assertEqual(len(self.commands), 1)
 
+    def test_active_assistance_resumes_for_same_operator(self):
+        payload = {"login": "student", "request_id": "c" * 32}
+        sid = self.request("open", value=payload)[1]["session"]
+        self.request("state-in", value={"status": "active"}, session=sid, agent="1k-101-1")
+        self.request("input", value={"seq": 1, "events": [{"kind": "key", "code": "KeyA", "down": True}]},
+                     session=sid)
+        resumed = self.request("open", value={**payload, "request_id": "d" * 32})[1]
+        self.assertEqual(resumed, {"session": sid, "input_seq": 1})
+        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [{"kind": "release"}])
+        self.assertEqual(support.busy_owner("1k-101-1"), "a" * 64)
+        self.assertEqual(self.request("open", value=payload, owner="b" * 64)[0], 409)
+
     def test_one_pending_prompt_and_lease_expiry(self):
         sid = self.request("open", value={"login": "student"})[1]["session"]
         self.assertEqual(self.request("open", value={"login": "student"}, owner="b" * 64)[0], 409)

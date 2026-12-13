@@ -5,10 +5,11 @@ import re
 import secrets
 import threading
 import time
+import zlib
 
 ID = re.compile(r"[0-9a-f]{64}")
 FRAME_LIMIT = 4 * 1024 * 1024
-LEASE = 9
+LEASE = 90
 PROMPT_LIMIT = 65
 SESSION_LIMIT = 30 * 60
 
@@ -20,7 +21,7 @@ class Session:
         self.request_id = request_id
         self.started = self.touched = time.monotonic()
         self.status = "pending"
-        self.frame = b""
+        self.frame = self.previous_frame = b""
         self.version = 0
         self.events = deque()
         self.input_seq = 0
@@ -29,7 +30,7 @@ class Session:
     def finish(self, status="closed"):
         self.status = status
         self.events.clear()
-        self.frame = b""
+        self.frame = self.previous_frame = b""
         self.clipboard = None
 
     def expire(self, now):
@@ -52,9 +53,14 @@ def open_session(computer, owner, request_id="", notify=None):
         if state.status not in LIVE and now - state.touched > LEASE * 2:
             del SESSIONS[sid]
         elif state.computer == computer:
-            if request_id and state.request_id == request_id and state.owner == owner:
+            if state.owner == owner and (state.status == "active" or
+                                         request_id and state.request_id == request_id):
                 if state.status in LIVE:
                     state.touched = now
+                    if state.status == "active" and state.request_id != request_id:
+                        state.events.clear()
+                        state.events.append({"kind": "release"})
+                        state.request_id = request_id
                 return sid
             if state.status not in LIVE:
                 continue
@@ -68,7 +74,17 @@ def open_session(computer, owner, request_id="", notify=None):
     return sid
 
 
-def send_frame(handler, state, after):
+def busy_owner(computer):
+    with CHANGED:
+        for state in SESSIONS.values():
+            if state.computer == computer:
+                state.expire(time.monotonic())
+                if state.status in LIVE:
+                    return state.owner
+    return ""
+
+
+def send_frame(handler, state, after, delta=False):
     with CHANGED:
         deadline = time.monotonic() + 2
         while state.status in LIVE and state.version <= after:
@@ -79,14 +95,46 @@ def send_frame(handler, state, after):
             state.expire(time.monotonic())
         frame = state.frame if state.version > after else b""
         status, version = state.status, state.version
+        previous = state.previous_frame if delta and after == version - 1 else b""
+    headers = {}
+    if frame and previous:
+        size = max(len(frame), len(previous))
+        changed = int.from_bytes(frame, "little") ^ int.from_bytes(previous, "little")
+        packed = zlib.compress(changed.to_bytes(size, "little"), 1)
+        if len(packed) < len(frame):
+            headers = {"X-De-Frame-Delta": str(after), "X-De-Frame-Length": str(len(frame))}
+            frame = packed
     handler.send_response(200)
     handler.send_header("Content-Type", "image/jpeg" if frame else "application/octet-stream")
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("X-De-Support-Status", status)
     handler.send_header("X-De-Frame-Version", str(version))
+    for name, value in headers.items():
+        handler.send_header(name, value)
     handler.send_header("Content-Length", str(len(frame)))
     handler.end_headers()
     handler.wfile.write(frame)
+
+
+def uploaded_frame(headers, state, payload):
+    base = headers.get("X-De-Frame-Delta")
+    if base is None:
+        return payload
+    if not state.frame or base != str(state.version):
+        return b""
+    try:
+        length = int(headers.get("X-De-Frame-Length", ""))
+        if not 1 <= length <= FRAME_LIMIT:
+            return b""
+        limit = max(length, len(state.frame))
+        decoder = zlib.decompressobj()
+        changed = decoder.decompress(payload, limit + 1)
+        if not decoder.eof or len(changed) != limit:
+            return b""
+        restored = int.from_bytes(changed, "little") ^ int.from_bytes(state.frame, "little")
+        return restored.to_bytes(limit, "little")[:length]
+    except (ValueError, zlib.error):
+        return b""
 
 
 def get_events(state):
@@ -161,7 +209,7 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                 def notify(sid):
                     queue_command(computer, dict(name="support-open", session=sid, login=login))
                 sid = open_session(computer, owner, request_id, notify)
-                answer = dict(session=sid)
+                answer = dict(session=sid, input_seq=SESSIONS[sid].input_seq)
             else:
                 state = SESSIONS.get(sid) if ID.fullmatch(sid) else None
                 if state is None or state.computer != computer or (not agent and state.owner != owner):
@@ -185,9 +233,14 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                     state.finish()
                     answer["status"] = state.status
                 elif action == "frame-in" and post:
-                    if state.status == "active" and payload.startswith(b"\xff\xd8") and payload.endswith(b"\xff\xd9"):
-                        state.frame = payload
-                        state.version += 1
+                    if state.status == "active":
+                        frame = uploaded_frame(handler.headers, state, payload)
+                        if frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9"):
+                            state.previous_frame, state.frame = state.frame, frame
+                            state.version += 1
+                            answer["frame_version"] = state.version
+                        elif handler.headers.get("X-De-Frame-Delta"):
+                            answer["need_full"] = True
                 elif action == "state-in" and post:
                     value = payload.get("status")
                     text = payload.get("clipboard")
@@ -202,7 +255,7 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                     raise ValueError("Неизвестная операция помощи")
                 CHANGED.notify_all()
         if answer is None:
-            send_frame(handler, state, int(param("after", "0")))
+            send_frame(handler, state, int(param("after", "0")), param("delta") == "1")
         else:
             handler.reply(200, answer)
     except KeyError:

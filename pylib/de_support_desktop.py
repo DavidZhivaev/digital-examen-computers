@@ -141,7 +141,8 @@ class PortalInput:
         return subprocess.Popen([
             "/usr/bin/gst-launch-1.0", "-q", "pipewiresrc", "fd={}".format(self.fd),
             "path={}".format(self.node), "do-timestamp=true", "!", "queue",
-            "leaky=downstream", "max-size-buffers=2", "!", "videoconvert",
+            "leaky=downstream", "max-size-buffers=2", "!", "videorate", "drop-only=true", "!",
+            "video/x-raw,framerate=5/1", "!", "videoconvert",
             "!", "jpegenc", "quality=82", "!", "multipartmux", "boundary=de-help",
             "!", "fdsink", "fd=1", "sync=false",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(self.fd,))
@@ -202,7 +203,7 @@ class X11Input:
 
     def capture(self):
         return subprocess.Popen([
-            "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", "20",
+            "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", "5",
             "-video_size", "{}x{}".format(self.width, self.height), "-i", os.environ["DISPLAY"],
             "-an", "-threads", "2", "-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg",
             "-boundary_tag", "de-help", "pipe:1",

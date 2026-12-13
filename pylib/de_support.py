@@ -11,6 +11,7 @@ import subprocess
 import sysconfig
 import threading
 import time
+import zlib
 import urllib.parse
 
 import de_common
@@ -61,8 +62,10 @@ class Transport:
         self.conn = http.client.HTTPSConnection(self.target.hostname, self.target.port, timeout=4)
         self.secret = de_common.secret("screen")
 
-    def request(self, action, body=None, raw=False):
+    def request(self, action, body=None, raw=False, delta=None):
         headers = {"X-De-Secret": self.secret}
+        if delta is not None:
+            headers.update({"X-De-Frame-Delta": str(delta[0]), "X-De-Frame-Length": str(delta[1])})
         if body is not None:
             headers["Content-Type"] = "image/jpeg" if raw else "application/json"
             if not raw:
@@ -72,8 +75,10 @@ class Transport:
                           body, headers)
         answer = self.conn.getresponse()
         data = answer.read(131072)
+        if answer.status in (408, 502, 503, 504):
+            raise OSError("Temporary assistance transport error")
         if answer.status != 200:
-            raise OSError("Remote assistance ended")
+            raise ValueError("Remote assistance ended")
         return json.loads(data)
 
 
@@ -119,7 +124,10 @@ class Assistance:
                         self.finished = status
                         break
                 elif kind == b"C" and self.active:
-                    self.state(transport, clipboard=data.decode())
+                    try:
+                        self.state(transport, clipboard=data.decode())
+                    except (OSError, http.client.HTTPException):
+                        transport.conn.close()
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
@@ -128,15 +136,34 @@ class Assistance:
 
     def upload_frames(self):
         transport = Transport(self.sid)
+        previous, version = b"", None
         try:
             while not self.stop.is_set():
                 with self.frames:
                     self.frames.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=.5)
                     frame, self.frame = self.frame, None
-                if frame is not None and not self.stop.is_set():
-                    if transport.request("frame-in", frame, raw=True)["status"] != "active":
-                        self.stop.set()
-        except (OSError, ValueError, http.client.HTTPException):
+                if frame is None or self.stop.is_set():
+                    continue
+                try:
+                    candidate, delta = frame, None
+                    if previous and version is not None:
+                        size = max(len(frame), len(previous))
+                        changes = int.from_bytes(frame, "little") ^ int.from_bytes(previous, "little")
+                        packed = zlib.compress(changes.to_bytes(size, "little"), 1)
+                        if len(packed) < len(frame):
+                            candidate, delta = packed, (version, len(frame))
+                    answer = transport.request("frame-in", candidate, raw=True, delta=delta)
+                    if answer.get("need_full"):
+                        answer = transport.request("frame-in", frame, raw=True)
+                    version = answer.get("frame_version")
+                    previous = frame if version is not None else b""
+                except (OSError, http.client.HTTPException):
+                    previous, version = b"", None
+                    transport.conn.close()
+                    continue
+                if answer["status"] != "active":
+                    self.stop.set()
+        except (ValueError, KeyError):
             self.stop.set()
         finally:
             transport.conn.close()
@@ -144,7 +171,9 @@ class Assistance:
     def launch(self, session):
         entry = pwd.getpwnam(self.login)
         field = "WAYLAND_DISPLAY" if session["Type"] == "wayland" else "DISPLAY"
-        values = de_common.user_env(entry.pw_uid, field) or {}
+        values = de_common.user_env(entry.pw_uid, field, **(
+            {"wayland_runtime": "/run/user/%d" % entry.pw_uid} if field == "WAYLAND_DISPLAY" else {}
+        )) or {}
         env = de_common.session_env(entry, values)
         if session["Type"] == "x11" and session.get("Display"):
             env["DISPLAY"] = session["Display"]
@@ -177,8 +206,21 @@ class Assistance:
             threading.Thread(target=self.read_output, daemon=True).start()
             threading.Thread(target=self.upload_frames, daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
+            failures = 0
             while not self.stop.is_set():
-                reply = transport.request("poll")
+                try:
+                    reply = transport.request("poll")
+                    failures = 0
+                except (OSError, http.client.HTTPException):
+                    transport.conn.close()
+                    failures += 1
+                    if self.active and failures == 1:
+                        self.process.stdin.write(b'[{"kind":"release"}]\n')
+                        self.process.stdin.flush()
+                    if failures >= 3:
+                        break
+                    self.stop.wait(.2)
+                    continue
                 if (reply["status"] not in {"active", "pending"} or self.stop.is_set() or de_freeze.frozen()
                         or de_common.read_file(de_common.SCREEN_ENABLED_FILE) == "0"
                         or not session_matches(de_common.screen_session(), session)):

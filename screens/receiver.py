@@ -598,8 +598,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parts[0] == "stats" and len(parts) == 2:
+            computer = safe_name(parts[1])
             with LOCK:
-                self.reply(200, STATS.get(safe_name(parts[1]), {}))
+                stats = dict(STATS.get(computer, {}))
+            stats["support_owner"] = support.busy_owner(computer)
+            self.reply(200, stats)
             return
 
         if parts[0] == "record" and len(parts) == 3:
