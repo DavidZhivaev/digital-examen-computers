@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 import dbus
 from dbus.mainloop.glib import DBusGMainLoop
@@ -141,8 +142,7 @@ class PortalInput:
         return subprocess.Popen([
             "/usr/bin/gst-launch-1.0", "-q", "pipewiresrc", "fd={}".format(self.fd),
             "path={}".format(self.node), "do-timestamp=true", "!", "queue",
-            "leaky=downstream", "max-size-buffers=2", "!", "videorate", "drop-only=true", "!",
-            "video/x-raw,framerate=5/1", "!", "videoconvert",
+            "leaky=downstream", "max-size-buffers=2", "!", "videoconvert",
             "!", "jpegenc", "quality=82", "!", "multipartmux", "boundary=de-help",
             "!", "fdsink", "fd=1", "sync=false",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(self.fd,))
@@ -289,13 +289,16 @@ class Desktop(QtCore.QObject):
     def frames(self):
         try:
             previous = b""
+            next_frame = 0.0
             for frame in jpeg_frames(self.capture.stdout):
                 if not previous:
                     self.first_frame.set()
                     output(b"S", "active")
-                if frame != previous:
+                now = time.monotonic()
+                if frame != previous and now >= next_frame - .015:
                     output(b"F", frame)
                     previous = frame
+                    next_frame = max(next_frame + .2, now + .185)
         except (OSError, ValueError):
             pass
         self.failed.emit()
