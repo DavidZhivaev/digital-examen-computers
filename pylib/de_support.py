@@ -118,8 +118,10 @@ class Transport:
     def finish_stream(self):
         self.websocket_packet(8, b"\x03\xe8")
 
-    def request(self, action, body=None, raw=False, delta=None):
+    def request(self, action, body=None, raw=False, delta=None, capture=None):
         headers = {"X-De-Secret": self.secret}
+        if capture is not None:
+            headers.update({"X-De-Frame-Lane": str(capture[0]), "X-De-Capture-Id": str(capture[1])})
         if delta is not None:
             headers.update({"X-De-Frame-Delta": str(delta[0]), "X-De-Frame-Length": str(delta[1])})
         if body is not None:
@@ -166,7 +168,7 @@ class Assistance:
                     break
                 if kind == b"F" and self.active:
                     with self.frames:
-                        self.frame = data
+                        self.frame = (time.monotonic_ns(), data)
                         self.frames.notify()
                 elif kind == b"S":
                     status = data.decode()
@@ -200,7 +202,7 @@ class Assistance:
         base = acknowledged = self.frame_version
         sent = 0
         deadline = time.monotonic() + 4
-        previous = b""
+        previous = None
         frame = None
         confirmed = False
         try:
@@ -222,7 +224,7 @@ class Assistance:
                 else:
                     if acknowledged >= base + sent:
                         deadline = now + 4
-                    payload, length = pack_frame(frame, previous)
+                    payload, length = pack_frame(frame[1], previous[1] if previous else b"")
                     transport.stream_packet(payload, length)
                     previous = frame
                     sent += 1
@@ -238,7 +240,7 @@ class Assistance:
                     self.frame = frame or previous or None
         return confirmed
 
-    def upload_frames(self, stream=False, route=""):
+    def upload_frames(self, stream=False, route="", lanes=0):
         while stream and not self.stop.is_set():
             if self.stream_frames(route):
                 self.stop.wait(.2)
@@ -248,19 +250,29 @@ class Assistance:
                 break
         if self.stop.is_set():
             return
+        if lanes == 4:
+            for lane in (2, 3, 4):
+                threading.Thread(target=self.upload_lane, args=(lane,), daemon=True).start()
+            self.upload_lane(1)
+        else:
+            self.upload_lane(None)
+
+    def upload_lane(self, lane):
         transport = Transport(self.sid)
         previous, version = b"", None
         try:
             while not self.stop.is_set():
-                frame = self.take_frame()
-                if frame is None or self.stop.is_set():
+                sample = self.take_frame()
+                if sample is None or self.stop.is_set():
                     continue
+                stamp, frame = sample
+                capture = (lane, stamp) if lane else None
                 try:
                     candidate, length = pack_frame(frame, previous)
                     delta = (version, length) if length and version is not None else None
-                    answer = transport.request("frame-in", candidate, raw=True, delta=delta)
+                    answer = transport.request("frame-in", candidate, raw=True, delta=delta, capture=capture)
                     if answer.get("need_full"):
-                        answer = transport.request("frame-in", frame, raw=True)
+                        answer = transport.request("frame-in", frame, raw=True, capture=capture)
                     version = answer.get("frame_version")
                     previous = frame if version is not None else b""
                 except (OSError, http.client.HTTPException):
@@ -312,7 +324,9 @@ class Assistance:
             self.launch(session)
             threading.Thread(target=self.read_output, daemon=True).start()
             stream = opening.get("frame_socket") == 1
-            threading.Thread(target=self.upload_frames, args=(stream, opening.get("frame_route", "")), daemon=True).start()
+            threading.Thread(target=self.upload_frames,
+                             args=(stream, opening.get("frame_route", ""), opening.get("frame_lanes", 0)),
+                             daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
             disconnected_at = None
             while not self.stop.is_set():

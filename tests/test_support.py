@@ -4,6 +4,7 @@ import json
 import struct
 from pathlib import Path
 import unittest
+import zlib
 
 PATH = Path(__file__).resolve().parents[1] / "screens" / "support.py"
 SPEC = importlib.util.spec_from_file_location("support_receiver", PATH)
@@ -74,6 +75,20 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(list(support.websocket_packets(io.BytesIO(data))), [(bytes(150), 150)])
         with self.assertRaises(ValueError):
             list(support.websocket_packets(io.BytesIO(b"\x82")))
+
+    def test_out_of_order_uploads_keep_independent_delta_bases(self):
+        state = support.Session('1k-101-1', 'a' * 64, 'b' * 32)
+        first = b"\xff\xd8first\xff\xd9"
+        second = b"\xff\xd8other\xff\xd9"
+        third = b"\xff\xd8third\xff\xd9"
+        support.accept_upload({'X-De-Frame-Lane': '2', 'X-De-Capture-Id': '2'}, state, second, {})
+        support.accept_upload({'X-De-Frame-Lane': '1', 'X-De-Capture-Id': '1'}, state, first, {})
+        self.assertEqual((state.version, state.frame), (1, second))
+        changed = zlib.compress(bytes(a ^ b for a, b in zip(first, third)))
+        headers = {'X-De-Frame-Lane': '1', 'X-De-Capture-Id': '3', 'X-De-Frame-Delta': '1',
+                   'X-De-Frame-Length': str(len(third))}
+        support.accept_upload(headers, state, changed, {})
+        self.assertEqual((state.version, state.frame, state.delta), (2, third, b''))
 
     def test_repeated_open_reuses_session_without_another_prompt(self):
         payload = {"login": "student", "request_id": "c" * 32}
