@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -22,12 +22,14 @@ def name_matches(filename, wanted):
     return re.fullmatch(pattern, filename.strip(), re.IGNORECASE) is not None
 
 
-def find_in(folder, wanted):
+def find_in(folder, wanted, depth=None):
     found = []
     for root, dirs, names in os.walk(folder, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        relative = os.path.relpath(root, folder)
+        level = 0 if relative == "." else len(relative.split(os.sep))
+        dirs[:] = [] if depth is not None and level >= depth else sorted(dirs)
         for name in sorted(names):
-            if not name_matches(name, wanted):
+            if name.casefold() != "key.txt" and not name_matches(name, wanted):
                 continue
             path = os.path.join(root, name)
             try:
@@ -81,18 +83,23 @@ def find_on_usb(name):
 
 
 def save_key(path):
-    if not read_token(path):
+    token = read_token(path)
+    if not token:
         return ""
     os.makedirs(os.path.dirname(SAVED_KEY), mode=0o755, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(SAVED_KEY), delete=False) as output:
-        with open(path, "rb") as source:
-            shutil.copyfileobj(source, output, 8192)
+        output.write((token + "\n").encode("utf-8"))
     os.replace(output.name, SAVED_KEY)
     return SAVED_KEY
 
 
 def find_key(name="de-key.txt"):
-    return find_on_usb(name)
+    if saved := find_on_usb(name):
+        return saved
+    for folder, depth in (("/home", 6), ("/opt", 5)):
+        if (found := find_in(folder, name, depth)) and (saved := save_key(found)):
+            return saved
+    return ""
 
 
 def looks_like_token(line):
@@ -102,8 +109,14 @@ def looks_like_token(line):
 
 def read_token(path):
     try:
-        with open(path, encoding="utf-8-sig") as source:
-            data = source.read(65537)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return ""
+            payload = source.read(65537)
+        if len(payload) > 65536:
+            return ""
+        data = payload.decode("utf-8-sig")
     except (OSError, UnicodeError):
         return ""
     for line in data.splitlines():
