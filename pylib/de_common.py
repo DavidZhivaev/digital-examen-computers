@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -204,7 +205,7 @@ def process_env(pid):
     return values
 
 
-def user_env(uid, need="DBUS_SESSION_BUS_ADDRESS"):
+def user_env(uid, need="DBUS_SESSION_BUS_ADDRESS", wayland_runtime=None):
     best = {}
     for path in glob.glob("/proc/[0-9]*"):
         try:
@@ -215,6 +216,17 @@ def user_env(uid, need="DBUS_SESSION_BUS_ADDRESS"):
         values = process_env(path[6:])
         if not values.get(need):
             continue
+        if wayland_runtime is not None:
+            if values.get("XDG_RUNTIME_DIR") != wayland_runtime:
+                continue
+            display = values.get("WAYLAND_DISPLAY", "")
+            if not display or os.path.basename(display) != display:
+                continue
+            try:
+                if not stat.S_ISSOCK(os.stat(os.path.join(wayland_runtime, display)).st_mode):
+                    continue
+            except OSError:
+                continue
         if values.get("WAYLAND_DISPLAY") or values.get("DISPLAY"):
             if len(values) > len(best):
                 best = values

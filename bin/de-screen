@@ -104,7 +104,8 @@ def set_display_scale(session):
     if session.get("Type") != "wayland" or de_common.is_admin(login):
         return
     entry = pwd.getpwnam(login)
-    values = de_common.user_env(entry.pw_uid, "WAYLAND_DISPLAY")
+    values = de_common.user_env(entry.pw_uid, "WAYLAND_DISPLAY",
+                                    wayland_runtime="/run/user/%d" % entry.pw_uid)
     doctor = shutil.which("kscreen-doctor")
     if not doctor or not values:
         return
@@ -135,7 +136,8 @@ def grab_wayland(login, session_id):
     key = (entry.pw_uid, session_id)
     now = time.monotonic()
     if WAYLAND_ENV.get("key") != key or now >= WAYLAND_ENV.get("expires", 0):
-        values = de_common.user_env(entry.pw_uid, "WAYLAND_DISPLAY")
+        values = de_common.user_env(entry.pw_uid, "WAYLAND_DISPLAY",
+                                    wayland_runtime="/run/user/%d" % entry.pw_uid)
         if not values:
             return None
         env = de_common.session_env(entry, values)
