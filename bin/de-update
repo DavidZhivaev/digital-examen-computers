@@ -40,6 +40,7 @@ BRANCH = CONFIG.get("DE_REPO_BRANCH", "main")
 GITHUB_REPO = "https://github.com/DavidZhivaev/digital-examen-computers.git"
 LOG = CONFIG.get("DE_LOG_FILE", "/var/log/digital-examen-computers.log")
 LAST_MESSAGE = ""
+USED_UPDATE_PROXY = False
 
 
 def log(message):
@@ -112,6 +113,7 @@ def migrate():
 
 
 def main():
+    global USED_UPDATE_PROXY
     if de_freeze.frozen():
         return 0
     if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
@@ -132,6 +134,7 @@ def main():
     github = origin_code == 0 and origin == GITHUB_REPO
     code, out = run(fetch, fetch_timeout=60 if github else 300)
     if code != 0 and github and not de_freeze.frozen():
+        USED_UPDATE_PROXY = True
         log("прямой fetch GitHub не прошёл, повторяю через локальный прокси: " + out[:200])
         env = dict(os.environ, https_proxy="http://127.0.0.1:3130", no_proxy="")
         code, out = run(fetch, env=env)
@@ -198,7 +201,7 @@ def locked_update():
             code = 1
         os.makedirs(de_common.STATE_DIR, mode=0o700, exist_ok=True)
         path = os.path.join(de_common.STATE_DIR, "update-status")
-        de_common.write_file(path, "%d %d\n" % (code != 0, time.time()), mode=0o600)
+        de_common.write_file(path, "%d %d %d\n" % (code != 0, time.time(), USED_UPDATE_PROXY), mode=0o600)
         return code
 
 

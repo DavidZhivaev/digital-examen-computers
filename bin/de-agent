@@ -208,8 +208,10 @@ def update_health():
     result = {"agent_pipewire_deps_failed": int(os.path.exists(
         os.path.join(de_common.STATE_DIR, "pipewire-deps-error")))}
     try:
-        failed, checked = de_common.read_file(os.path.join(de_common.STATE_DIR, "update-status")).split()
+        failed, checked, *route = de_common.read_file(os.path.join(de_common.STATE_DIR, "update-status")).split()
         result.update(agent_update_failed=int(failed), agent_update_checked_at=int(checked))
+        if route:
+            result["agent_update_used_proxy"] = int(route[0])
     except ValueError:
         pass
     return result
