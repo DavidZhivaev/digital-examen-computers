@@ -31,9 +31,9 @@ class SupportTests(unittest.TestCase):
         self.commands = []
 
     def request(self, action, *, value=None, computer="1k-101-1", owner="a" * 64, session="",
-                server=True, agent=None):
+                server=True, agent=None, attachment=""):
         handler = Handler(value, server)
-        query = {"computer": [computer], "owner": [owner], "session": [session]}
+        query = {"computer": [computer], "owner": [owner], "session": [session], "attachment": [attachment]}
         post = action in {"open", "input", "state-in", "close"}
         assert support.handle(handler, "/support/" + action, query, post,
                               lambda name, command: self.commands.append((name, command)), lambda name: name,
@@ -65,6 +65,8 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("open", value=payload), (200, opened))
         self.assertEqual(self.request("open", value=payload, owner="b" * 64)[0], 409)
         self.assertEqual(len(self.commands), 1)
+        self.assertEqual(self.request("open", value={**payload, "request_id": "d" * 32})[1], opened)
+        self.assertEqual(len(self.commands), 1)
 
     def test_active_assistance_resumes_for_same_operator(self):
         payload = {"login": "student", "request_id": "c" * 32}
@@ -78,6 +80,11 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [{"kind": "release"}])
         self.assertEqual(support.busy_owner("1k-101-1"), "a" * 64)
         self.assertEqual(self.request("open", value=payload, owner="b" * 64)[0], 409)
+        events = {"seq": 2, "events": [{"kind": "release"}]}
+        self.assertEqual(self.request("open", value=payload)[1]["session"], sid)
+        self.assertEqual(self.request("input", value=events, session=sid, attachment="c" * 32)[0], 404)
+        self.assertEqual(self.request("input", value={**events, "seq": 3}, session=sid, attachment="d" * 32)[0], 409)
+        self.assertEqual(self.request("input", value=events, session=sid, attachment="d" * 32)[0], 200)
 
     def test_one_pending_prompt_and_lease_expiry(self):
         sid = self.request("open", value={"login": "student"})[1]["session"]

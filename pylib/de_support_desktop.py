@@ -20,6 +20,7 @@ PORTAL = "org.freedesktop.portal.Desktop"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
 SCREEN = "org.freedesktop.portal.ScreenCast"
 MAX_FRAME = 4 * 1024 * 1024
+FRAME_INTERVAL = .2
 EMPTY_OPTIONS = dbus.Dictionary({}, signature="sv")
 OUTPUT = threading.Lock()
 BUTTONS = (272, 274, 273, 275, 276)
@@ -277,6 +278,7 @@ class Desktop(QtCore.QObject):
         self.capture = None
         self.status = "closed"
         self.first_frame = threading.Event()
+        self.latest_frame = None
         self.stopped = threading.Event()
         self.batch.connect(self.apply)
         self.stop.connect(self.app.quit)
@@ -288,20 +290,38 @@ class Desktop(QtCore.QObject):
 
     def frames(self):
         try:
-            previous = b""
-            next_frame = 0.0
+            previous = None
+            paced = isinstance(self.backend, PortalInput)
             for frame in jpeg_frames(self.capture.stdout):
-                if not previous:
-                    self.first_frame.set()
+                if previous is None:
                     output(b"S", "active")
-                now = time.monotonic()
-                if frame != previous and now >= next_frame - .015:
+                if paced:
+                    self.latest_frame = frame
+                elif frame != previous:
                     output(b"F", frame)
-                    previous = frame
-                    next_frame = max(next_frame + .2, now + .185)
+                if previous is None:
+                    self.first_frame.set()
+                previous = frame
         except (OSError, ValueError):
             pass
         self.failed.emit()
+
+    def pace_frames(self):
+        if not self.first_frame.wait(8):
+            return
+        previous = None
+        deadline = time.monotonic()
+        try:
+            while not self.stopped.is_set():
+                frame = self.latest_frame
+                if frame != previous:
+                    output(b"F", frame)
+                    previous = frame
+                deadline = max(deadline + FRAME_INTERVAL, time.monotonic() + .15)
+                if self.stopped.wait(max(0, deadline - time.monotonic())):
+                    return
+        except OSError:
+            self.failed.emit()
 
     def input(self):
         data = b""
@@ -417,6 +437,8 @@ class Desktop(QtCore.QObject):
         self.capture = self.backend.capture()
         threading.Thread(target=self.input, daemon=True).start()
         threading.Thread(target=self.frames, daemon=True).start()
+        if isinstance(self.backend, PortalInput):
+            threading.Thread(target=self.pace_frames, daemon=True).start()
         timer = QtCore.QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: self.capture_failed() if not self.first_frame.is_set() else None)
