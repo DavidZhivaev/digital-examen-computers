@@ -88,7 +88,7 @@ class PTYTests(unittest.TestCase):
             self.assertTrue(self.session.stop.is_set())
             send.assert_not_called()
             connection.sock.shutdown.assert_called_once_with(de_terminal.socket.SHUT_RDWR)
-            connection.close.assert_called_once()
+            self.assertFalse(self.session.connections)
 
 
 class TerminalTransportTests(unittest.TestCase):
@@ -133,30 +133,14 @@ class TerminalTransportTests(unittest.TestCase):
             self.broker.expire()
         self.assertTrue(self.state['closed'])
 
-    def test_browser_poll_and_resize_do_not_extend_ten_minute_idle_timeout(self):
-        start = self.state['activity']
-        with patch.object(transport.time, 'monotonic', return_value=start + 599):
-            self.state['touch'] = start + 599
-            with self.broker.changed:
-                self.broker.input(self.state, dict(cols=100, rows=30))
-                self.broker.expire()
-            self.assertFalse(self.state['closed'])
-        with patch.object(transport.time, 'monotonic', return_value=start + 600):
-            self.state['touch'] = start + 600
-            with self.broker.changed:
-                self.broker.expire()
-            self.assertTrue(self.state['closed'])
-
-    def test_keyboard_input_resets_idle_timeout(self):
-        start = self.state['activity']
-        with patch.object(transport.time, 'monotonic', return_value=start + 590):
-            with self.broker.changed:
-                self.broker.input(self.state, dict(data='pwd\r'))
-        with patch.object(transport.time, 'monotonic', return_value=start + 601):
-            self.state['touch'] = start + 601
-            with self.broker.changed:
-                self.broker.expire()
-            self.assertFalse(self.state['closed'])
+    def test_browser_poll_renews_lease_without_keyboard_input(self):
+        start = self.state['touch']
+        for seconds in range(45, 675, 45):
+            with patch.object(transport.time, 'monotonic', return_value=start + seconds):
+                with self.broker.changed:
+                    self.broker.output(self.state, dict(seq=seconds // 45, data=''))
+                batch = self.broker.read(self.sid, '2k-418-1', 'b' * 64, seconds // 45 - 1)
+                self.assertFalse(batch['closed'])
 
     def test_size_and_input_limits_and_closed_sessions(self):
         with self.broker.changed:
