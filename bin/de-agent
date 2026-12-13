@@ -204,6 +204,17 @@ def installed_release():
     return {"agent_revision": revision, "agent_updated_at": updated}
 
 
+def update_health():
+    result = {"agent_pipewire_deps_failed": int(os.path.exists(
+        os.path.join(de_common.STATE_DIR, "pipewire-deps-error")))}
+    try:
+        failed, checked = de_common.read_file(os.path.join(de_common.STATE_DIR, "update-status")).split()
+        result.update(agent_update_failed=int(failed), agent_update_checked_at=int(checked))
+    except ValueError:
+        pass
+    return result
+
+
 def stats_loop():
     previous_cpu = cpu_sample()
     previous_net = network_bytes()
@@ -274,6 +285,7 @@ def stats_loop():
             de_common.send_json(URL.rstrip("/") + "/stats", {
                 "computer": COMPUTER,
                 **installed_release(),
+            **update_health(),
                 "disk_free": free_disk,
                 "disk_total": total_disk,
                 "memory_free": free_memory,

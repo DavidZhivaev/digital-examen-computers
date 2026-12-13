@@ -40,10 +40,15 @@ if [ "$here" != "$repo" ]; then
 fi
 
 sh "$here/bin/de-deps"
-sh "$here/bin/de-pipewire-install" "$here/config/pipewire-rpms"
 sh "$here/bin/de-inspect-install" "$here/config/inspection-requirements.txt"
 install -d -m 0755 /etc/digital-examen /usr/local/lib/digital-examen
 install -d -m 0700 "$state" "$state/screen-queue"
+if sh "$here/bin/de-pipewire-install" "$here/config/pipewire-rpms"; then
+    rm -f "$state/pipewire-deps-error"
+else
+    touch "$state/pipewire-deps-error"
+    echo "[deps] PipeWire не установлен, агент продолжает установку" >&2
+fi
 for asset in block.html error.html direct-sites.txt; do
     install -m 0644 "$here/config/$asset" "/etc/digital-examen/$asset"
 done

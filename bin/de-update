@@ -181,7 +181,17 @@ def locked_update():
     path = os.path.join(de_common.RUN_DIR, "update.lock")
     with open(path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return main()
+        if de_freeze.frozen():
+            return 0
+        try:
+            code = main()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            log(str(error))
+            code = 1
+        os.makedirs(de_common.STATE_DIR, mode=0o700, exist_ok=True)
+        path = os.path.join(de_common.STATE_DIR, "update-status")
+        de_common.write_file(path, "%d %d\n" % (code != 0, time.time()), mode=0o600)
+        return code
 
 
 if len(sys.argv) == 3 and sys.argv[1] == "--report":

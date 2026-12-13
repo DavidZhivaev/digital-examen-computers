@@ -683,8 +683,10 @@ def main():
                 next_live = started + (LIVE_INTERVAL if watched == 1 else WATCH_INTERVAL)
 
         if live_due:
-            live_picture = picture.copy()
-            live_picture.thumbnail(LIVE_SIZE, Image.BILINEAR)
+            live_picture = picture
+            if picture.width > LIVE_SIZE[0] or picture.height > LIVE_SIZE[1]:
+                live_picture = picture.copy()
+                live_picture.thumbnail(LIVE_SIZE, Image.BILINEAR)
             pixels = live_picture.tobytes()
             if live_picture.size != live.size or pixels != previous_pixels:
                 live.resize(live_picture.size)
