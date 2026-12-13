@@ -39,6 +39,27 @@ if [ "$here" != "$repo" ]; then
     exec sh "$repo/setup.sh" "$@"
 fi
 
+if [ "${1:-}" = --update ]; then
+    /usr/bin/python3 - <<'PY'
+from pathlib import Path
+import re
+import shutil
+import time
+
+work = Path('/run/digital-examen/screen')
+if (work.is_dir() and not work.is_symlink() and not work.parent.is_symlink()
+        and work.stat().st_uid == 0 and work.parent.stat().st_uid == 0):
+    before = time.time() - 60
+    for path in work.iterdir():
+        if re.fullmatch(r'(spectacle-[0-9]+|tmp[a-z0-9_]{8})', path.name) and not path.is_symlink():
+            try:
+                if path.is_dir() and path.stat().st_mtime < before:
+                    shutil.rmtree(path)
+            except FileNotFoundError:
+                pass
+PY
+fi
+
 sh "$here/bin/de-deps"
 sh "$here/bin/de-inspect-install" "$here/config/inspection-requirements.txt"
 install -d -m 0755 /etc/digital-examen /usr/local/lib/digital-examen

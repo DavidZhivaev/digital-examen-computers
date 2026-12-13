@@ -40,6 +40,7 @@ GRAB_SECONDS = 6
 MEASURE_TRAFFIC = os.environ.get("DE_SCREEN_MEASURE_TRAFFIC") == "1"
 
 WORK_DIR = os.path.join(de_common.RUN_DIR, "screen")
+CAPTURE_DIR = os.path.join(WORK_DIR, "captures")
 SESSION_FILE = os.path.join(WORK_DIR, "archive-session.json")
 MODE_FILE = os.path.join(de_common.RUN_DIR, "screen-mode")
 QUEUE_DIR = os.path.join(de_common.STATE_DIR, "screen-queue")
@@ -85,7 +86,7 @@ def to_image(data):
 
 
 def grab_x11(display, xauth):
-    target = os.path.join(WORK_DIR, "x11.bmp")
+    target = os.path.join(CAPTURE_DIR, "x11.bmp")
     env = {"DISPLAY": display, "PATH": "/usr/bin:/bin"}
     if xauth:
         env["XAUTHORITY"] = xauth
@@ -142,7 +143,7 @@ def grab_wayland(login, session_id):
         if not values:
             return None
         env = de_common.session_env(entry, values)
-        state = os.path.join(WORK_DIR, "spectacle-%d" % entry.pw_uid)
+        state = os.path.join(CAPTURE_DIR, "spectacle-%d" % entry.pw_uid)
         try:
             if not os.path.lexists(state):
                 os.mkdir(state, 0o700)
@@ -150,7 +151,6 @@ def grab_wayland(login, session_id):
             details = os.stat(state, follow_symlinks=False)
             if stat.S_ISDIR(details.st_mode) and details.st_uid == entry.pw_uid:
                 env["XDG_CONFIG_HOME"] = os.path.join(state, "config")
-                env["XDG_CACHE_HOME"] = os.path.join(state, "cache")
                 if WAYLAND_ENV.get("full_data") != key:
                     env["XDG_DATA_DIRS"] = os.path.join(state, "data")
         except OSError:
@@ -158,10 +158,10 @@ def grab_wayland(login, session_id):
         WAYLAND_ENV.update(key=key, expires=now + 15, env=env)
     env = dict(WAYLAND_ENV["env"], QT_QPA_PLATFORM="wayland")
     try:
-        with tempfile.TemporaryDirectory(dir=WORK_DIR) as folder:
+        with tempfile.TemporaryDirectory(dir=CAPTURE_DIR) as folder:
             os.chown(folder, entry.pw_uid, entry.pw_gid)
             env.setdefault("XDG_CONFIG_HOME", folder)
-            env.setdefault("XDG_CACHE_HOME", folder)
+            env["XDG_CACHE_HOME"] = folder
             env["XDG_DATA_HOME"] = folder
             formats = ("png",) if WAYLAND_ENV.get("png_only") == key else ("bmp", "png")
             for image_format in formats:
@@ -575,6 +575,7 @@ def main():
 
     os.makedirs(WORK_DIR, exist_ok=True)
     os.chmod(WORK_DIR, 0o711)
+    os.makedirs(CAPTURE_DIR, mode=0o711, exist_ok=True)
     log("запись экрана запущена")
 
     live = Stream("live", LIVE_SIZE)

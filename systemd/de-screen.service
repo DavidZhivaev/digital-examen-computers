@@ -3,6 +3,8 @@ ConditionPathExists=!/var/lib/digital-examen/frozen
 Description=Digital Examen screen tiles sender
 
 [Service]
+RuntimeDirectory=digital-examen/screen/captures
+RuntimeDirectoryMode=0711
 TimeoutStopSec=3
 ExecStart=/usr/local/sbin/de-screen
 Restart=always
