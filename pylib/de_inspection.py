@@ -63,9 +63,9 @@ direct_sites = CachedFile(Path("/etc/digital-examen/direct-sites.txt"), str.spli
 error_html = CachedFile(Path("/etc/digital-examen/error.html"), str.encode, b"")
 
 
-def error_page(host, status, content_type, destination):
+def error_page(host, status, content_type, destination, method="GET"):
     media_type = content_type.partition(";")[0].strip().lower()
-    if (destination == "document" and 500 <= status < 600
+    if (method in ("GET", "HEAD") and destination == "document" and 500 <= status < 600
             and media_type in ("text/html", "application/xhtml+xml") and not permanent_allow(host)):
         return error_html.get()
     return b""
