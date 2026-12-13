@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import errno
 import json
 import socket
 import struct
@@ -24,7 +25,9 @@ while True:
             client.connect("/run/digital-examen/browser-tabs.sock")
             client.send(message)
             response = client.recv(131072)
-    except OSError:
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ECONNREFUSED):
+            break
         response = b"{}"
     target.write(struct.pack("=I", len(response)) + response)
     target.flush()

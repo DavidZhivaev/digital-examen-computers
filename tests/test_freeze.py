@@ -1,7 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from test_raw_inspection import ROOT, de_common
 import de_freeze
@@ -19,6 +20,9 @@ class FreezeTests(unittest.TestCase):
             self.assertTrue(de_freeze.frozen())
             self.assertIn("stop", run.call_args.args[0])
             self.assertNotIn("de-agent.service", run.call_args.args[0])
+            self.assertNotIn("de-update.service", run.call_args.args[0])
+            self.assertIn("de-chromium-lock.service", run.call_args.args[0])
+            self.assertIn("de-update-request.service", run.call_args.args[0])
             de_freeze.apply(True)
             self.assertEqual(run.call_count, 1)
             de_freeze._applied = None
@@ -54,6 +58,47 @@ class FreezeTests(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.assertIn("ConditionPathExists=!/var/lib/digital-examen/frozen",
                               (ROOT / "systemd" / unit).read_text())
+
+    def test_frozen_heartbeat_uses_the_same_identity_and_can_request_removal(self):
+        import ast, socket, subprocess, time, urllib.error
+
+        heartbeat = next(node for node in ast.parse((ROOT / "bin/de-agent").read_text()).body
+                         if isinstance(node, ast.FunctionDef) and node.name == "heartbeat_loop")
+        common = Mock()
+        common.read_file.return_value = ""
+        common.send_json.return_value = {"remove_agent": True, "computer": "5k-100-1"}
+        run = Mock()
+        namespace = dict(API="https://example.invalid", COMPUTER="5k-100-1", HEARTBEAT_INTERVAL=6,
+                         socket=socket, urllib=urllib, de_freeze=SimpleNamespace(frozen=lambda: True),
+                         de_common=common, time=time, subprocess=SimpleNamespace(run=run))
+        exec(compile(ast.Module(body=[heartbeat], type_ignores=[]), "de-agent", "exec"), namespace)
+        namespace["heartbeat_loop"](frozen_only=True)
+        self.assertEqual(common.send_json.call_args.args[1],
+                         {"computer": "5k-100-1", "online": True, "boot": None, "command_jobs": False})
+        common.hostname_place.assert_not_called()
+        common.current_user.assert_not_called()
+        self.assertEqual(run.call_args.args[0][:3], ["systemd-run", "--unit=de-agent-removal", "--collect"])
+
+    def test_frozen_start_keeps_other_threads_stopped_until_thaw(self):
+        import ast, os
+
+        main = next(node for node in ast.parse((ROOT / "bin/de-agent").read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "main")
+        with tempfile.TemporaryDirectory() as directory:
+            control = Path(directory) / "control.sock"
+            tabs = Path(directory) / "tabs.sock"
+            control.touch()
+            tabs.touch()
+            heartbeat = Mock()
+            namespace = dict(URL="https://example.invalid", API="https://example.invalid", COMPUTER="5k-100-1",
+                             write_mode=Mock(), heartbeat_loop=heartbeat, os=os,
+                             de_freeze=SimpleNamespace(frozen=lambda: True, apply=Mock()),
+                             de_control=SimpleNamespace(SOCKET=control), de_tabs=SimpleNamespace(SOCKET=tabs))
+            exec(compile(ast.Module(body=[main], type_ignores=[]), "de-agent", "exec"), namespace)
+            self.assertEqual(namespace["main"](), 0)
+            heartbeat.assert_called_once_with(frozen_only=True)
+            self.assertFalse(control.exists())
+            self.assertFalse(tabs.exists())
 
 
 class FrozenUpdateTests(unittest.TestCase):

@@ -43,6 +43,7 @@ def execute(command, target_id):
     if command != "reboot":
         return de_common.run(["/bin/sh", "-c", command], 18 * 60)
     code, output = de_common.run([
-        "systemd-run", "--on-active=20s", "--collect", "systemctl", "reboot",
+        "systemd-run", "--on-active=20s", "--collect", "/bin/sh", "-c",
+        "test -e /var/lib/digital-examen/frozen || exec systemctl reboot",
     ])
     return code, output or "Перезагрузка запланирована"

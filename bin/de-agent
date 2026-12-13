@@ -92,7 +92,8 @@ def save_policy(policy):
 
 def power(action):
     time.sleep(1)
-    subprocess.call(["systemctl", action, "-i"])
+    if not de_freeze.frozen():
+        subprocess.call(["systemctl", action, "-i"])
 
 
 def apply(command):
@@ -313,28 +314,27 @@ def save_heartbeat_policy(answer):
             de_common.write_file(de_common.SCREEN_ENABLED_FILE, enabled)
         save_policy(policy)
         freezing = policy.get("frozen") is True
+        de_freeze.apply(freezing)
         if freezing:
             de_tabs.activate(None, None, [], False)
             de_lesson_activity.active = False
             de_lesson_activity.configure(None)
-        de_freeze.apply(freezing)
-        if freezing:
-            de_support.close()
             de_terminal.close_all()
+            de_support.close(wait=1)
 
 
-def heartbeat_loop():
+def heartbeat_loop(frozen_only=False):
     boot = next((int(line.split()[1]) for line in de_common.read_file("/proc/stat").splitlines()
                  if line.startswith("btime ")), None)
     last_conflict = ""
     while True:
         deadline = time.monotonic() + HEARTBEAT_INTERVAL
         hostname = socket.gethostname()
-        place = de_common.hostname_place(hostname)
+        frozen = de_freeze.frozen()
+        place = None if frozen else de_common.hostname_place(hostname)
         target = de_common.place_name(place) if place else COMPUTER
         moved = target != COMPUTER
         url = API.rstrip("/") + "/api/computers/device/heartbeat"
-        frozen = de_freeze.frozen()
         payload = {"computer": COMPUTER, "online": True,
                    "boot": boot, "command_jobs": not frozen}
         if not frozen:
@@ -377,6 +377,15 @@ def heartbeat_loop():
             if report:
                 de_lesson_activity.acknowledged(report)
             save_heartbeat_policy(answer)
+            if de_freeze.frozen():
+                if not frozen_only:
+                    subprocess.run(["systemctl", "--no-block", "restart", "de-agent.service"],
+                                   check=True, timeout=3)
+                    return
+                time.sleep(max(0, deadline - time.monotonic()))
+                continue
+            if frozen_only:
+                return
             if not de_freeze.frozen() and answer.get("command_pending") is True:
                 COMMAND_SIGNAL.set()
             last_conflict = ""
@@ -393,7 +402,7 @@ def heartbeat_loop():
             if error.code in (403, 404):
                 if de_common.read_file(de_common.SCREEN_ENABLED_FILE) != "0":
                     de_common.write_file(de_common.SCREEN_ENABLED_FILE, "0")
-        except (OSError, ValueError, subprocess.CalledProcessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             pass
         time.sleep(max(0, deadline - time.monotonic()))
 
@@ -451,7 +460,6 @@ def learned_loop():
 
 
 def main():
-    threading.Thread(target=de_control.listen, daemon=True).start()
     if not URL or not COMPUTER:
         log("компьютер не на учёте, агент ждёт")
         time.sleep(300)
@@ -459,6 +467,17 @@ def main():
 
     write_mode(0)
     de_freeze.apply(de_freeze.frozen())
+    if de_freeze.frozen():
+        de_control.SOCKET.unlink(missing_ok=True)
+        try:
+            os.unlink(de_tabs.SOCKET)
+        except FileNotFoundError:
+            pass
+        if API:
+            heartbeat_loop(frozen_only=True)
+        if de_freeze.frozen():
+            return 0
+    threading.Thread(target=de_control.listen, daemon=True).start()
     threading.Thread(target=de_tabs.listen, daemon=True).start()
     threading.Thread(target=de_lesson_activity.listen, daemon=True).start()
     threading.Thread(target=de_network_events.monitor, daemon=True).start()
