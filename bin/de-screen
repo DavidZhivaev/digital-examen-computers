@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import ctypes
 import hashlib
 import glob
 import http.client
@@ -198,6 +199,29 @@ class Target:
 
 
 TARGET = Target()
+
+
+try:
+    seat_active = ctypes.CDLL("libsystemd.so.0").sd_seat_get_active
+    seat_active.argtypes = (ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
+    seat_active.restype = ctypes.c_int
+    free_session = ctypes.CDLL(None).free
+    free_session.argtypes = (ctypes.c_void_p,)
+    free_session.restype = None
+except (OSError, AttributeError):
+    seat_active = None
+
+
+def capture_session_is_current(session):
+    if seat_active is not None and session.get("Seat") == "seat0":
+        active_id = ctypes.c_void_p()
+        if seat_active(b"seat0", ctypes.byref(active_id), None) >= 0 and active_id.value:
+            try:
+                return ctypes.string_at(active_id) == session["Id"].encode("ascii")
+            finally:
+                free_session(active_id)
+    active = de_common.screen_session()
+    return active is not None and active.get("Id") == session.get("Id")
 
 
 def grab(session):
@@ -670,8 +694,7 @@ def main():
                 log("экран не снимается %d раз подряд, сеанс %s %s" % (misses, login, session.get("Type", "")))
             time.sleep(1)
             continue
-        active = de_common.screen_session()
-        if active is None or active.get("Id") != session.get("Id"):
+        if not capture_session_is_current(session):
             continue
         misses = 0
 
