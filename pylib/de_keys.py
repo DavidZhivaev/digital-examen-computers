@@ -93,13 +93,13 @@ def save_key(path):
     return SAVED_KEY
 
 
-def find_key(name="de-key.txt"):
+def find_key(name="de-key.txt", preferred=""):
     if saved := find_on_usb(name):
         return saved
     for folder, depth in (("/home", 6), ("/opt", 5)):
         if (found := find_in(folder, name, depth)) and (saved := save_key(found)):
             return saved
-    return ""
+    return save_key(preferred) if preferred else ""
 
 
 def looks_like_token(line):
