@@ -30,6 +30,8 @@ class Session:
         self.frame = self.previous_frame = b""
         self.delta = b""
         self.upload = None
+        self.lanes = {}
+        self.last_capture = 0
         self.version = 0
         self.events = deque()
         self.input_seq = 0
@@ -40,6 +42,7 @@ class Session:
         self.events.clear()
         self.frame = self.previous_frame = b""
         self.delta = b""
+        self.lanes.clear()
         self.clipboard = None
 
     def expire(self, now):
@@ -145,34 +148,68 @@ def send_frame(handler, state, after, delta=False, attachment=""):
     handler.wfile.write(frame)
 
 
-def uploaded_frame(headers, state, payload):
+def uploaded_frame(headers, previous, version, payload):
     base = headers.get("X-De-Frame-Delta")
     if base is None:
         return payload
-    if not state.frame or base != str(state.version):
+    if not previous or base != str(version):
         return b""
     try:
         length = int(headers.get("X-De-Frame-Length", ""))
         if not 1 <= length <= FRAME_LIMIT:
             return b""
-        limit = max(length, len(state.frame))
+        limit = max(length, len(previous))
         decoder = zlib.decompressobj()
         changed = decoder.decompress(payload, limit + 1)
         if not decoder.eof or len(changed) != limit:
             return b""
-        restored = int.from_bytes(changed, "little") ^ int.from_bytes(state.frame, "little")
+        restored = int.from_bytes(changed, "little") ^ int.from_bytes(previous, "little")
         return restored.to_bytes(limit, "little")[:length]
     except (ValueError, zlib.error):
         return b""
 
 
+def valid_frame(frame):
+    return frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")
+
+
 def store_frame(state, frame, delta):
-    if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+    if not valid_frame(frame):
         return False
     state.previous_frame, state.frame = state.frame, frame
     state.delta = delta
     state.version += 1
     return True
+
+
+def accept_upload(headers, state, payload, answer):
+    lane = headers.get("X-De-Frame-Lane")
+    delta = bool(headers.get("X-De-Frame-Delta"))
+    if lane is None:
+        frame = uploaded_frame(headers, state.frame, state.version, payload)
+        if store_frame(state, frame, payload if delta else b""):
+            state.upload = None
+            answer["frame_version"] = state.version
+        elif delta:
+            answer["need_full"] = True
+        return
+    capture_id = headers.get("X-De-Capture-Id", "")
+    if lane not in {"1", "2", "3", "4"} or not re.fullmatch(r"[0-9]{1,19}", capture_id):
+        raise ValueError("Invalid assistance frame lane")
+    capture = int(capture_id)
+    version, previous = state.lanes.get(lane, (0, b""))
+    if capture <= version:
+        return
+    frame = uploaded_frame(headers, previous, version, payload)
+    if not valid_frame(frame):
+        answer["need_full"] = delta
+        return
+    state.lanes[lane] = (capture, frame)
+    answer["frame_version"] = capture
+    if capture > state.last_capture:
+        store_frame(state, frame, payload if delta and state.frame is previous else b"")
+        state.last_capture = capture
+        state.upload = None
 
 
 def stream_packets(source):
@@ -268,7 +305,7 @@ def receive_stream(handler, computer, sid, upgraded):
                 frame = payload
                 if restored:
                     headers = {"X-De-Frame-Delta": str(base), "X-De-Frame-Length": str(restored)}
-                    frame = uploaded_frame(headers, state, payload)
+                    frame = uploaded_frame(headers, state.frame, state.version, payload)
                 if not store_frame(state, frame, payload if restored else b""):
                     raise ValueError("Invalid frame stream image")
                 base = state.version
@@ -296,7 +333,7 @@ def get_events(state):
         state.expire(time.monotonic())
     events = list(state.events)
     state.events.clear()
-    return dict(status=state.status, events=events, frame_stream=1, frame_socket=1,
+    return dict(status=state.status, events=events, frame_stream=1, frame_socket=1, frame_lanes=4,
                 frame_version=state.version, frame_route=FRAME_ROUTE)
 
 
@@ -392,13 +429,7 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                     answer["status"] = state.status
                 elif action == "frame-in" and post:
                     if state.status == "active":
-                        frame = uploaded_frame(handler.headers, state, payload)
-                        delta = bool(handler.headers.get("X-De-Frame-Delta"))
-                        if store_frame(state, frame, payload if delta else b""):
-                            state.upload = None
-                            answer["frame_version"] = state.version
-                        elif delta:
-                            answer["need_full"] = True
+                        accept_upload(handler.headers, state, payload, answer)
                 elif action == "state-in" and post:
                     value = payload.get("status")
                     text = payload.get("clipboard")
