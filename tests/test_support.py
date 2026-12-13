@@ -58,6 +58,14 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [])
         self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
 
+    def test_repeated_open_reuses_session_without_another_prompt(self):
+        payload = {"login": "student", "request_id": "c" * 32}
+        status, opened = self.request("open", value=payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("open", value=payload), (200, opened))
+        self.assertEqual(self.request("open", value=payload, owner="b" * 64)[0], 409)
+        self.assertEqual(len(self.commands), 1)
+
     def test_one_pending_prompt_and_lease_expiry(self):
         sid = self.request("open", value={"login": "student"})[1]["session"]
         self.assertEqual(self.request("open", value={"login": "student"}, owner="b" * 64)[0], 409)

@@ -14,9 +14,10 @@ SESSION_LIMIT = 30 * 60
 
 
 class Session:
-    def __init__(self, computer, owner):
+    def __init__(self, computer, owner, request_id):
         self.computer = computer
         self.owner = owner
+        self.request_id = request_id
         self.started = self.touched = time.monotonic()
         self.status = "pending"
         self.frame = b""
@@ -44,18 +45,26 @@ SESSIONS = {}
 LIVE = {"pending", "active"}
 
 
-def open_session(computer, owner):
+def open_session(computer, owner, request_id="", notify=None):
     now = time.monotonic()
     for sid, state in list(SESSIONS.items()):
         state.expire(now)
         if state.status not in LIVE and now - state.touched > LEASE * 2:
             del SESSIONS[sid]
-        elif state.status in LIVE and state.computer == computer:
+        elif state.computer == computer:
+            if request_id and state.request_id == request_id and state.owner == owner:
+                if state.status in LIVE:
+                    state.touched = now
+                return sid
+            if state.status not in LIVE:
+                continue
             raise ValueError("На компьютере уже есть запрос помощи или открытое подключение")
     if len(SESSIONS) >= 128:
         raise ValueError("Слишком много запросов помощи")
     sid = secrets.token_hex(32)
-    SESSIONS[sid] = Session(computer, owner)
+    SESSIONS[sid] = Session(computer, owner, request_id)
+    if notify is not None:
+        notify(sid)
     return sid
 
 
@@ -146,8 +155,12 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                 login = payload.get("login")
                 if not isinstance(login, str) or not 1 <= len(login) <= 128:
                     raise ValueError("Активный пользователь не определён")
-                sid = open_session(computer, owner)
-                queue_command(computer, dict(name="support-open", session=sid, login=login))
+                request_id = payload.get("request_id", "")
+                if not isinstance(request_id, str) or (request_id and not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+                    raise ValueError("Некорректный идентификатор запроса помощи")
+                def notify(sid):
+                    queue_command(computer, dict(name="support-open", session=sid, login=login))
+                sid = open_session(computer, owner, request_id, notify)
                 answer = dict(session=sid)
             else:
                 state = SESSIONS.get(sid) if ID.fullmatch(sid) else None
