@@ -37,6 +37,7 @@ def read_config():
 CONFIG = read_config()
 REPO_DIR = CONFIG.get("DE_REPO_DIR", "/opt/digital-examen-computers")
 BRANCH = CONFIG.get("DE_REPO_BRANCH", "main")
+GITHUB_REPO = "https://github.com/DavidZhivaev/digital-examen-computers.git"
 LOG = CONFIG.get("DE_LOG_FILE", "/var/log/digital-examen-computers.log")
 LAST_MESSAGE = ""
 
@@ -53,14 +54,14 @@ def log(message):
         pass
 
 
-def run(command):
+def run(command, env=None, fetch_timeout=300):
     if command[:2] == ["git", "fetch"]:
         if de_freeze.frozen():
             return 125, "обновление отложено: компьютер заморожен"
         try:
             process = subprocess.Popen(command, cwd=REPO_DIR, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
-            deadline = time.monotonic() + 300
+                                       stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            deadline = time.monotonic() + fetch_timeout
             while time.monotonic() < deadline and not de_freeze.frozen():
                 try:
                     output, _ = process.communicate(timeout=1)
@@ -126,7 +127,14 @@ def main():
 
     de_migrations.initialize(REPO_DIR)
 
-    code, out = run(["git", "fetch", "--quiet", "origin", BRANCH])
+    fetch = ["git", "fetch", "--quiet", "origin", BRANCH]
+    origin_code, origin = run(["git", "config", "--get", "remote.origin.url"])
+    github = origin_code == 0 and origin == GITHUB_REPO
+    code, out = run(fetch, fetch_timeout=60 if github else 300)
+    if code != 0 and github and not de_freeze.frozen():
+        log("прямой fetch GitHub не прошёл, повторяю через локальный прокси: " + out[:200])
+        env = dict(os.environ, https_proxy="http://127.0.0.1:3130", no_proxy="")
+        code, out = run(fetch, env=env)
     if code != 0:
         log("fetch не прошёл: " + out[:200])
         return 1
