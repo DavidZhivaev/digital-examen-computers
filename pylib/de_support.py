@@ -1,4 +1,6 @@
 """Start desktop assistance as the active session user and relay only while authorized."""
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -76,19 +78,34 @@ class Transport:
         return self.target.path.rstrip("/") + "/support/" + action + "?" + self.query
 
     def open_stream(self):
-        self.conn.putrequest("POST", self.path("frame-stream"))
-        self.conn.putheader("X-De-Secret", self.secret)
-        self.conn.putheader("Content-Type", "application/octet-stream")
-        self.conn.putheader("Transfer-Encoding", "chunked")
-        self.conn.endheaders()
+        key = base64.b64encode(os.urandom(16)).decode()
+        expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        headers = {"X-De-Secret": self.secret, "Connection": "Upgrade", "Upgrade": "websocket",
+                   "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13"}
+        self.conn.request("GET", self.path("frame-stream"), headers=headers)
+        with self.conn.getresponse() as response:
+            if (response.status != 101 or self.conn.sock is None
+                    or response.headers.get("Sec-WebSocket-Accept") != expected):
+                raise OSError("Frame stream upgrade failed")
+
+    def websocket_packet(self, opcode, packet):
+        size = len(packet)
+        if size < 126:
+            header = bytes((0x80 | opcode, 0x80 | size))
+        elif size <= 65535:
+            header = struct.pack("!BBH", 0x80 | opcode, 0xfe, size)
+        else:
+            header = struct.pack("!BBQ", 0x80 | opcode, 0xff, size)
+        mask = os.urandom(4)
+        key = (mask * ((size + 3) // 4))[:size]
+        data = (int.from_bytes(key, "little") ^ int.from_bytes(packet, "little")).to_bytes(size, "little")
+        self.conn.sock.sendall(header + mask + data)
 
     def stream_packet(self, payload, length):
-        packet = struct.pack("!II", len(payload), length) + payload
-        self.conn.send(('%x\r\n' % len(packet)).encode() + packet + b'\r\n')
+        self.websocket_packet(2, struct.pack("!I", length) + payload)
 
     def finish_stream(self):
-        self.conn.send(b"0\r\n\r\n")
-        self.conn.getresponse().read(1024)
+        self.websocket_packet(8, b"\x03\xe8")
 
     def request(self, action, body=None, raw=False, delta=None):
         headers = {"X-De-Secret": self.secret}
@@ -279,7 +296,7 @@ class Assistance:
                 return
             self.launch(session)
             threading.Thread(target=self.read_output, daemon=True).start()
-            threading.Thread(target=self.upload_frames, args=(opening.get("frame_stream") == 1,), daemon=True).start()
+            threading.Thread(target=self.upload_frames, args=(opening.get("frame_socket") == 1,), daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
             disconnected_at = None
             while not self.stop.is_set():
