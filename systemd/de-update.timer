@@ -4,7 +4,7 @@ Description=Digital Examen проверка обновлений
 
 [Timer]
 OnBootSec=20s
-OnUnitInactiveSec=45s
+OnUnitInactiveSec=3min
 AccuracySec=1s
 Persistent=true
 
