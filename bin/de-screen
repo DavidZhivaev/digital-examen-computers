@@ -12,7 +12,6 @@ import shutil
 import stat
 import sys
 import threading
-import tempfile
 import time
 from urllib.parse import urlsplit
 import zlib
@@ -127,7 +126,7 @@ def set_display_scale(session):
         de_common.run(command + changes, 4, env)
 
 
-WAYLAND_ENV = {}
+WAYLAND_ENV = threading.local()
 
 
 def grab_wayland(login, session_id):
@@ -137,35 +136,40 @@ def grab_wayland(login, session_id):
         return None
     key = (entry.pw_uid, session_id)
     now = time.monotonic()
-    if WAYLAND_ENV.get("key") != key or now >= WAYLAND_ENV.get("expires", 0):
+    cache = getattr(WAYLAND_ENV, "cache", {})
+    if cache.get("key") != key:
+        cache = {}
+        WAYLAND_ENV.cache = cache
+    if now >= cache.get("expires", 0):
         values = de_common.user_env(entry.pw_uid, "WAYLAND_DISPLAY",
                                     wayland_runtime="/run/user/%d" % entry.pw_uid)
         if not values:
             return None
         env = de_common.session_env(entry, values)
-        state = os.path.join(CAPTURE_DIR, "spectacle-%d" % entry.pw_uid)
+        folder = os.path.join(CAPTURE_DIR, "wayland-%d-%d" % (entry.pw_uid, threading.get_ident()))
         try:
-            if not os.path.lexists(state):
-                os.mkdir(state, 0o700)
-                os.chown(state, entry.pw_uid, entry.pw_gid)
-            details = os.stat(state, follow_symlinks=False)
-            if stat.S_ISDIR(details.st_mode) and details.st_uid == entry.pw_uid:
-                env["XDG_CONFIG_HOME"] = os.path.join(state, "config")
-                if WAYLAND_ENV.get("full_data") != key:
-                    env["XDG_DATA_DIRS"] = os.path.join(state, "data")
+            if not os.path.lexists(folder):
+                os.mkdir(folder, 0o700)
+                os.chown(folder, entry.pw_uid, entry.pw_gid)
+            details = os.stat(folder, follow_symlinks=False)
+            if not stat.S_ISDIR(details.st_mode) or details.st_uid != entry.pw_uid or details.st_mode & 0o077:
+                return None
         except OSError:
-            pass
-        WAYLAND_ENV.update(key=key, expires=now + 15, env=env)
-    env = dict(WAYLAND_ENV["env"], QT_QPA_PLATFORM="wayland")
+            return None
+        env.update(QT_QPA_PLATFORM="wayland", XDG_CONFIG_HOME=os.path.join(folder, "config"),
+                   XDG_CACHE_HOME=os.path.join(folder, "cache"), XDG_DATA_HOME=os.path.join(folder, "data"))
+        if not cache.get("full_data"):
+            env["XDG_DATA_DIRS"] = os.path.join(folder, "system-data")
+        cache.update(key=key, expires=now + 15, env=env, folder=folder)
+    env = cache["env"]
+    folder = cache["folder"]
+    formats = ("png",) if cache.get("png_only") else ("bmp", "png")
     try:
-        with tempfile.TemporaryDirectory(dir=CAPTURE_DIR) as folder:
-            os.chown(folder, entry.pw_uid, entry.pw_gid)
-            env.setdefault("XDG_CONFIG_HOME", folder)
-            env["XDG_CACHE_HOME"] = folder
-            env["XDG_DATA_HOME"] = folder
-            formats = ("png",) if WAYLAND_ENV.get("png_only") == key else ("bmp", "png")
-            for image_format in formats:
-                shot = os.path.join(folder, "screen." + image_format)
+        for image_format in formats:
+            shot = os.path.join(folder, "screen." + image_format)
+            try:
+                if os.path.lexists(shot):
+                    os.unlink(shot)
                 code, _ = de_common.run([
                     "/usr/bin/setpriv", "--reuid", str(entry.pw_uid), "--regid", str(entry.pw_gid),
                     "--init-groups", WAYLAND_SHOT, "-b", "-n", "-i", "-f", "-d", "0", "-o", shot,
@@ -179,13 +183,16 @@ def grab_wayland(login, session_id):
                         continue
                     picture = to_image(source.read(32 * 1024 * 1024))
                     if image_format == "png":
-                        WAYLAND_ENV["png_only"] = key
+                        cache["png_only"] = True
                     return picture
+            finally:
+                if os.path.lexists(shot):
+                    os.unlink(shot)
     except (OSError, ValueError):
         pass
-    if "XDG_DATA_DIRS" in WAYLAND_ENV["env"]:
-        WAYLAND_ENV["full_data"] = key
-        WAYLAND_ENV["env"].pop("XDG_DATA_DIRS")
+    if "XDG_DATA_DIRS" in env:
+        cache["full_data"] = True
+        env.pop("XDG_DATA_DIRS")
     return None
 
 
@@ -277,8 +284,7 @@ class Stream:
         self.previous = None
         self.since_key = 0
 
-    def hashes(self, picture):
-        data = picture.tobytes()
+    def hashes(self, data):
         stride = self.size[0] * 3
         width = TILE * 3
         out = []
@@ -307,8 +313,8 @@ class Stream:
                     col += 1
         return out
 
-    def build(self, picture):
-        current = self.hashes(picture)
+    def build(self, picture, pixels):
+        current = self.hashes(pixels)
         if self.previous is None:
             changed = list(range(self.total))
         else:
@@ -343,10 +349,7 @@ class Stream:
         }
         if session_start is not None:
             header["session_start"] = session_start
-        data = json.dumps(header).encode() + b"\n"
-        for run, blob in pieces:
-            data += blob
-        return data
+        return b"".join([json.dumps(header).encode() + b"\n", *(blob for _, blob in pieces)])
 
 
 class FrameConnection:
@@ -461,6 +464,8 @@ class Senders:
         connection = FrameConnection(1.5)
         previous = b""
         previous_id = ""
+        previous_login = None
+        sent_at = float("-inf")
         while True:
             with self.live_ready:
                 self.live_ready.wait_for(lambda: self.live_frame is not None)
@@ -470,10 +475,14 @@ class Senders:
                 continue
             try:
                 header, blob = body.split(b"\n", 1)
-                frame_id = hashlib.sha256(blob).hexdigest()
+                meta = json.loads(header)
+                login = meta["login"]
+                unchanged = bool(previous) and blob == previous
+                if unchanged and login == previous_login and time.monotonic() - sent_at < 4:
+                    continue
+                frame_id = previous_id if unchanged else hashlib.sha256(blob).hexdigest()
                 candidate = body
                 if connection.compact and previous:
-                    meta = json.loads(header)
                     meta.update(base=previous_id, digest=frame_id)
                     delta = b""
                     if frame_id != previous_id:
@@ -490,6 +499,7 @@ class Senders:
                 if answer.get("need_full"):
                     answer = self.post(connection, body)
                 previous, previous_id = (blob, frame_id) if answer.get("compact") else (b"", "")
+                previous_login, sent_at = login, time.monotonic()
                 if MEASURE_TRAFFIC:
                     log("screen_transfer kind=live baseline=%d sent=%d timestamp=%.3f mode=%d post_ms=%.0f" %
                         (len(body), connection.sent_bytes - sent_before, time.time(), self.watch[0],
@@ -505,6 +515,7 @@ class Senders:
     def build_archive(self):
         storage = Stream("store", STORE_SIZE)
         last_key = None
+        previous_pixels = None
         while True:
             with self.archive_capture_ready:
                 self.archive_capture_ready.wait_for(lambda: self.archive_picture is not None)
@@ -516,9 +527,14 @@ class Senders:
             if key != last_key:
                 storage.reset()
                 last_key = key
+                previous_pixels = None
             if picture.size != LIVE_SIZE:
                 picture = picture.resize(LIVE_SIZE, Image.BILINEAR)
-            current, keyframe, pieces = storage.build(picture.resize(STORE_SIZE, Image.BILINEAR))
+            picture = picture.resize(STORE_SIZE, Image.BILINEAR)
+            pixels = picture.tobytes()
+            if pixels == previous_pixels and storage.since_key < KEY_EVERY:
+                continue
+            current, keyframe, pieces = storage.build(picture, pixels)
             if not pieces:
                 continue
             kept = remember(storage.body(login, keyframe, pieces, session_start), storage.frame_no)
@@ -526,8 +542,10 @@ class Senders:
             if kept:
                 storage.previous = current
                 storage.since_key = 0 if keyframe else storage.since_key + 1
+                previous_pixels = pixels
             else:
                 storage.reset()
+                previous_pixels = None
             self.archive_ready.set()
 
     def archive_loop(self):
