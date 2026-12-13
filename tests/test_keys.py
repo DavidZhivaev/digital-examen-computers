@@ -22,6 +22,26 @@ class KeyDiscoveryTests(unittest.TestCase):
             self.assertEqual(de_keys.read_token(key), 'a.b.c')
             self.assertFalse(de_keys.name_matches('other-de-key.txt', 'de-key.txt'))
 
+    def test_documented_key_name_and_depth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            deep = Path(folder) / 'a/b/c/d/e'
+            deep.mkdir(parents=True)
+            key = deep / 'key.txt'
+            key.write_text('a.b.c', encoding='utf-8')
+            self.assertEqual(de_keys.find_in(folder, 'de-key.txt', 5), str(key))
+            self.assertEqual(de_keys.find_in(folder, 'de-key.txt', 4), '')
+
+    def test_local_key_is_considered_only_after_usb(self):
+        with patch.object(de_keys, 'find_on_usb', return_value='usb'), \
+                patch.object(de_keys, 'find_in') as local:
+            self.assertEqual(de_keys.find_key(preferred='preferred'), 'usb')
+            local.assert_not_called()
+        with patch.object(de_keys, 'find_on_usb', return_value=''), \
+                patch.object(de_keys, 'find_in', side_effect=['', 'opt']) as local, \
+                patch.object(de_keys, 'save_key', side_effect=lambda path: path):
+            self.assertEqual(de_keys.find_key(preferred='preferred'), 'opt')
+            self.assertEqual([call.args[0] for call in local.call_args_list], ['/home', '/opt'])
+
     def test_external_device_inheritance_and_removable(self):
         tree = {'blockdevices': [
             {'type': 'disk', 'tran': 'usb', 'children': [

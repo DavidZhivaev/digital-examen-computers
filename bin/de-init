@@ -51,7 +51,7 @@ def fetch_public_key():
 def read_key(preferred=""):
     asked = False
     while True:
-        path = preferred or de_keys.find_key(KEY_NAME)
+        path = de_keys.find_key(KEY_NAME, preferred)
         if path:
             values = de_keys.parse_key(path)
             if values.get("token") and values.get("verified"):
