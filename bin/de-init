@@ -60,10 +60,10 @@ def read_key(preferred=""):
             if values.get("token") and not os.path.exists(de_keys.PUBLIC_KEY_FILE):
                 say("Ключ прочитан, подпись проверит сайт")
                 return values
-            say("Ключ на флешке не подходит, скачайте его на сайте заново")
+            say("Ключ установки не подходит, скачайте его на сайте заново")
             return {}
         if not asked:
-            say("Вставьте флешку с файлом %s (Компьютеры - Скачать ключ). Отмена - Ctrl+C" % KEY_NAME)
+            say("Вставьте флешку или сохраните key.txt либо %s в /home или /opt. Отмена - Ctrl+C" % KEY_NAME)
             asked = True
         try:
             time.sleep(2)
