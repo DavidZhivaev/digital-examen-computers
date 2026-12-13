@@ -66,6 +66,15 @@ class SupportTests(unittest.TestCase):
         stream = io.BytesIO(b"".join(b"%x\r\n%s\r\n" % (len(chunk), chunk) for chunk in chunks) + b"0\r\n\r\n")
         self.assertEqual(list(support.stream_packets(stream)), [(b"jpg", 0), (b"", 0), (b"xx", 3)])
 
+    def test_masked_websocket_frame_and_close(self):
+        packet = struct.pack("!I", 150) + bytes(150)
+        mask = b"1234"
+        encoded = bytes(value ^ mask[i % 4] for i, value in enumerate(packet))
+        data = struct.pack("!BBH", 0x82, 0xfe, len(packet)) + mask + encoded + b"\x88\x80"
+        self.assertEqual(list(support.websocket_packets(io.BytesIO(data))), [(bytes(150), 150)])
+        with self.assertRaises(ValueError):
+            list(support.websocket_packets(io.BytesIO(b"\x82")))
+
     def test_repeated_open_reuses_session_without_another_prompt(self):
         payload = {"login": "student", "request_id": "c" * 32}
         status, opened = self.request("open", value=payload)

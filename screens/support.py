@@ -1,5 +1,7 @@
 """In-memory routes for a single, locally approved desktop assistance session."""
 from collections import deque
+import base64
+import hashlib
 import json
 import re
 import secrets
@@ -198,10 +200,45 @@ def stream_packets(source):
             yield payload, restored
 
 
-def receive_stream(handler, computer, sid):
+def websocket_packets(source):
+    while True:
+        header = source.read(2)
+        if not header or header[0] == 0x88:
+            return
+        if len(header) != 2 or header[0] != 0x82 or not header[1] & 0x80:
+            raise ValueError("Invalid frame stream message")
+        size = header[1] & 0x7f
+        if size >= 126:
+            width = 2 if size == 126 else 8
+            field = source.read(width)
+            if len(field) != width:
+                raise ValueError("Incomplete frame stream message size")
+            size = int.from_bytes(field, "big")
+        if not 4 <= size <= FRAME_LIMIT + 4:
+            raise ValueError("Invalid frame stream message size")
+        mask = source.read(4)
+        data = source.read(size)
+        if len(mask) != 4 or len(data) != size:
+            raise ValueError("Incomplete frame stream message")
+        key = (mask * ((size + 3) // 4))[:size]
+        restored = (int.from_bytes(key, "little") ^ int.from_bytes(data, "little")).to_bytes(size, "little")
+        length = int.from_bytes(restored[:4], "big")
+        if length > FRAME_LIMIT or (length and size == 4):
+            raise ValueError("Invalid frame stream image size")
+        yield restored[4:], length
+
+
+def receive_stream(handler, computer, sid, upgraded):
     marker = object()
     handler.close_connection = True
-    if handler.headers.get("Transfer-Encoding", "").lower() != "chunked":
+    key = None
+    if upgraded:
+        key = handler.headers.get("Sec-WebSocket-Key", "")
+        if (handler.headers.get("Upgrade", "").lower() != "websocket"
+                or handler.headers.get("Sec-WebSocket-Version") != "13"
+                or len(base64.b64decode(key, validate=True)) != 16):
+            raise ValueError("Invalid frame stream upgrade")
+    elif handler.headers.get("Transfer-Encoding", "").lower() != "chunked":
         raise ValueError("Frame stream requires chunked transfer")
     with CHANGED:
         state = SESSIONS.get(sid)
@@ -211,7 +248,15 @@ def receive_stream(handler, computer, sid):
     handler.connection.settimeout(8)
     base = None
     try:
-        for payload, restored in stream_packets(handler.rfile):
+        if upgraded:
+            accept = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+            handler.send_response(101)
+            handler.send_header("Upgrade", "websocket")
+            handler.send_header("Connection", "Upgrade")
+            handler.send_header("Sec-WebSocket-Accept", base64.b64encode(accept).decode())
+            handler.end_headers()
+        packets = websocket_packets(handler.rfile) if upgraded else stream_packets(handler.rfile)
+        for payload, restored in packets:
             with CHANGED:
                 state.expire(time.monotonic())
                 if state.status != "active" or state.upload is not marker:
@@ -226,11 +271,17 @@ def receive_stream(handler, computer, sid):
                     raise ValueError("Invalid frame stream image")
                 base = state.version
                 CHANGED.notify_all()
+        if upgraded:
+            handler.wfile.write(b"\x88\x02\x03\xe8")
+    except (OSError, ValueError):
+        if not upgraded:
+            raise
     finally:
         with CHANGED:
             if state.upload is marker:
                 state.upload = None
-    handler.reply(200, {"status": state.status})
+    if not upgraded:
+        handler.reply(200, {"status": state.status})
 
 
 def get_events(state):
@@ -243,7 +294,7 @@ def get_events(state):
         state.expire(time.monotonic())
     events = list(state.events)
     state.events.clear()
-    return dict(status=state.status, events=events, frame_stream=1, frame_version=state.version)
+    return dict(status=state.status, events=events, frame_stream=1, frame_socket=1, frame_version=state.version)
 
 
 def push_input(state, payload):
@@ -285,8 +336,8 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
         return True
     attachment = "" if agent else param("attachment", "")
     try:
-        if post and action == "frame-stream":
-            receive_stream(handler, computer, sid)
+        if action == "frame-stream":
+            receive_stream(handler, computer, sid, upgraded=not post)
             return True
         # Read socket bodies before acquiring the shared state lock.
         payload = None
