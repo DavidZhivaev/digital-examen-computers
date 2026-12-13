@@ -53,6 +53,16 @@ def session_matches(session, expected):
         and session.get("LockedHint") == "no" and session.get("Active") == "yes"
 
 
+def pack_frame(frame, previous):
+    if previous:
+        size = max(len(frame), len(previous))
+        changes = int.from_bytes(frame, "little") ^ int.from_bytes(previous, "little")
+        packed = zlib.compress(changes.to_bytes(size, "little"), 1)
+        if len(packed) < len(frame):
+            return packed, len(frame)
+    return frame, 0
+
+
 class Transport:
     def __init__(self, sid):
         self.target = urllib.parse.urlsplit(de_common.setting("DE_SCREEN_URL"))
@@ -62,6 +72,20 @@ class Transport:
         self.conn = http.client.HTTPSConnection(self.target.hostname, self.target.port, timeout=4)
         self.secret = de_common.secret("screen")
 
+    def path(self, action):
+        return self.target.path.rstrip("/") + "/support/" + action + "?" + self.query
+
+    def open_stream(self):
+        self.conn.putrequest("POST", self.path("frame-stream"))
+        self.conn.putheader("X-De-Secret", self.secret)
+        self.conn.putheader("Content-Type", "application/octet-stream")
+        self.conn.putheader("Transfer-Encoding", "chunked")
+        self.conn.endheaders()
+
+    def stream_packet(self, payload, length):
+        packet = struct.pack("!II", len(payload), length) + payload
+        self.conn.send(('%x\r\n' % len(packet)).encode() + packet + b'\r\n')
+
     def request(self, action, body=None, raw=False, delta=None):
         headers = {"X-De-Secret": self.secret}
         if delta is not None:
@@ -70,9 +94,7 @@ class Transport:
             headers["Content-Type"] = "image/jpeg" if raw else "application/json"
             if not raw:
                 body = json.dumps(body).encode()
-        self.conn.request("GET" if body is None else "POST",
-                          self.target.path.rstrip("/") + "/support/" + action + "?" + self.query,
-                          body, headers)
+        self.conn.request("GET" if body is None else "POST", self.path(action), body, headers)
         answer = self.conn.getresponse()
         data = answer.read(131072)
         if answer.status in (408, 502, 503, 504):
@@ -89,6 +111,7 @@ class Assistance:
         self.stop = threading.Event()
         self.frames = threading.Condition()
         self.frame = None
+        self.frame_version = 0
         self.process = None
         self.active = False
         self.finished = "unavailable"
@@ -134,24 +157,65 @@ class Assistance:
             transport.conn.close()
             self.stop.set()
 
-    def upload_frames(self):
+    def take_frame(self):
+        with self.frames:
+            self.frames.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=.5)
+            frame, self.frame = self.frame, None
+            return frame
+
+    def stream_frames(self):
+        transport = Transport(self.sid)
+        base = acknowledged = self.frame_version
+        sent = 0
+        deadline = time.monotonic() + 4
+        previous = b""
+        frame = None
+        try:
+            while frame is None and not self.stop.is_set():
+                frame = self.take_frame()
+            if self.stop.is_set():
+                return
+            transport.open_stream()
+            while not self.stop.is_set():
+                now = time.monotonic()
+                if self.frame_version > acknowledged:
+                    acknowledged = self.frame_version
+                    deadline = now + 4
+                if acknowledged < base + sent and now >= deadline:
+                    break
+                if frame is None:
+                    transport.stream_packet(b"", 0)
+                else:
+                    if acknowledged >= base + sent:
+                        deadline = now + 4
+                    payload, length = pack_frame(frame, previous)
+                    transport.stream_packet(payload, length)
+                    previous = frame
+                    sent += 1
+                frame = self.take_frame()
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            transport.conn.close()
+            with self.frames:
+                if self.frame is None:
+                    self.frame = frame or previous or None
+
+    def upload_frames(self, stream=False):
+        if stream:
+            self.stream_frames()
+        if self.stop.is_set():
+            return
         transport = Transport(self.sid)
         previous, version = b"", None
         try:
             while not self.stop.is_set():
-                with self.frames:
-                    self.frames.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=.5)
-                    frame, self.frame = self.frame, None
+                frame = self.take_frame()
                 if frame is None or self.stop.is_set():
                     continue
                 try:
-                    candidate, delta = frame, None
-                    if previous and version is not None:
-                        size = max(len(frame), len(previous))
-                        changes = int.from_bytes(frame, "little") ^ int.from_bytes(previous, "little")
-                        packed = zlib.compress(changes.to_bytes(size, "little"), 1)
-                        if len(packed) < len(frame):
-                            candidate, delta = packed, (version, len(frame))
+                    candidate, length = pack_frame(frame, previous)
+                    delta = (version, length) if length and version is not None else None
                     answer = transport.request("frame-in", candidate, raw=True, delta=delta)
                     if answer.get("need_full"):
                         answer = transport.request("frame-in", frame, raw=True)
@@ -195,7 +259,8 @@ class Assistance:
         transport = None
         try:
             transport = Transport(self.sid)
-            if transport.request("poll")["status"] != "pending":
+            opening = transport.request("poll")
+            if opening["status"] != "pending":
                 return
             session = de_common.screen_session()
             if (not available(session) or session.get("Name") != self.login
@@ -204,12 +269,13 @@ class Assistance:
                 return
             self.launch(session)
             threading.Thread(target=self.read_output, daemon=True).start()
-            threading.Thread(target=self.upload_frames, daemon=True).start()
+            threading.Thread(target=self.upload_frames, args=(opening.get("frame_stream") == 1,), daemon=True).start()
             verify_privileges_at = time.monotonic() + 10
             disconnected_at = None
             while not self.stop.is_set():
                 try:
                     reply = transport.request("poll")
+                    self.frame_version = reply.get("frame_version", 0)
                     disconnected_at = None
                 except (OSError, http.client.HTTPException):
                     transport.conn.close()
