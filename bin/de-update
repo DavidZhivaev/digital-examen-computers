@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -41,6 +42,10 @@ GITHUB_REPO = "https://github.com/DavidZhivaev/digital-examen-computers.git"
 LOG = CONFIG.get("DE_LOG_FILE", "/var/log/digital-examen-computers.log")
 LAST_MESSAGE = ""
 USED_UPDATE_PROXY = False
+TEMPORARY_FETCH_ERROR = re.compile(
+    r"\b(?:429|5\d\d)\b|timed? out|could not (?:resolve|connect)|connection (?:reset|refused)|"
+    r"timeout|таймаут|сброшено|не удалось разрешить", re.IGNORECASE,
+)
 
 
 def log(message):
@@ -112,8 +117,28 @@ def migrate():
     return 0
 
 
-def main():
+def fetch_latest():
     global USED_UPDATE_PROXY
+    command = ["git", "fetch", "--quiet", "origin", BRANCH]
+    origin_code, origin = run(["git", "config", "--get", "remote.origin.url"])
+    github = origin_code == 0 and origin == GITHUB_REPO
+    code, output = run(command, fetch_timeout=60 if github else 300)
+    if code == 0 or not github or de_freeze.frozen():
+        return code, output
+
+    USED_UPDATE_PROXY = True
+    log("прямой fetch GitHub не прошёл, повторяю через локальный прокси: " + output[:200])
+    env = dict(os.environ, https_proxy="http://127.0.0.1:3130", no_proxy="")
+    code, output = run(command, env=env)
+    if code and not de_freeze.frozen() and (code == 125 or TEMPORARY_FETCH_ERROR.search(output)):
+        time.sleep(2)
+        if not de_freeze.frozen():
+            log("временная ошибка GitHub через прокси, повторяю запрос")
+            return run(command, env=env)
+    return code, output
+
+
+def main():
     if de_freeze.frozen():
         return 0
     if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
@@ -129,21 +154,13 @@ def main():
 
     de_migrations.initialize(REPO_DIR)
 
-    fetch = ["git", "fetch", "--quiet", "origin", BRANCH]
-    origin_code, origin = run(["git", "config", "--get", "remote.origin.url"])
-    github = origin_code == 0 and origin == GITHUB_REPO
-    code, out = run(fetch, fetch_timeout=60 if github else 300)
-    if code != 0 and github and not de_freeze.frozen():
-        USED_UPDATE_PROXY = True
-        log("прямой fetch GitHub не прошёл, повторяю через локальный прокси: " + out[:200])
-        env = dict(os.environ, https_proxy="http://127.0.0.1:3130", no_proxy="")
-        code, out = run(fetch, env=env)
+    code, out = fetch_latest()
+    if de_freeze.frozen():
+        return 0
     if code != 0:
         log("fetch не прошёл: " + out[:200])
         return 1
 
-    if de_freeze.frozen():
-        return 0
     code, out = run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])
     if code != 0:
         log("полученная ветка не продолжает установленную версию")
@@ -199,6 +216,8 @@ def locked_update():
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log(str(error))
             code = 1
+        if de_freeze.frozen():
+            return 0
         os.makedirs(de_common.STATE_DIR, mode=0o700, exist_ok=True)
         path = os.path.join(de_common.STATE_DIR, "update-status")
         de_common.write_file(path, "%d %d %d\n" % (code != 0, time.time(), USED_UPDATE_PROXY), mode=0o600)
