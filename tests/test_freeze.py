@@ -102,6 +102,29 @@ class FreezeTests(unittest.TestCase):
 
 
 class FrozenUpdateTests(unittest.TestCase):
+    def test_temporary_proxy_error_is_retried_without_rewriting_git_config(self):
+        import ast, os, re
+
+        tree = ast.parse((ROOT / "bin/de-update").read_text())
+        nodes = [node for node in tree.body if (
+            isinstance(node, ast.FunctionDef) and node.name == "fetch_latest"
+        ) or (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "TEMPORARY_FETCH_ERROR" for target in node.targets
+        ))]
+        github = "https://github.com/DavidZhivaev/digital-examen-computers.git"
+        run = Mock(side_effect=[(0, github), (128, "Could not resolve host: github.com"),
+                                (128, "The requested URL returned error: 502"), (0, "")])
+        sleep = Mock()
+        ns = dict(os=os, re=re, run=run, BRANCH="main", GITHUB_REPO=github,
+                  de_freeze=SimpleNamespace(frozen=lambda: False), time=SimpleNamespace(sleep=sleep), log=Mock())
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "de-update", "exec"), ns)
+        self.assertEqual(ns["fetch_latest"](), (0, ""))
+        self.assertTrue(ns["USED_UPDATE_PROXY"])
+        self.assertEqual(run.call_args_list[1].args[0], ["git", "fetch", "--quiet", "origin", "main"])
+        self.assertEqual(run.call_args_list[2], run.call_args_list[3])
+        self.assertEqual(run.call_args.kwargs["env"]["https_proxy"], "http://127.0.0.1:3130")
+        sleep.assert_called_once_with(2)
+
     def function(self):
         import ast, os, signal, subprocess, time
         tree = ast.parse((ROOT / "bin/de-update").read_text())
