@@ -111,6 +111,7 @@ def set_display_scale(session):
     if not doctor or not values:
         return
     env = de_common.session_env(entry, values)
+    env["QT_QPA_PLATFORM"] = "wayland"
     command = ["/usr/bin/setpriv", "--reuid", str(entry.pw_uid), "--regid", str(entry.pw_gid),
                "--init-groups", doctor]
     code, output = de_common.run(command + ["-j"], 4, env)
