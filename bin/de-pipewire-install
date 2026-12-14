@@ -14,9 +14,20 @@ bundle=$1
 source_uri=$(/usr/bin/python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$bundle")
 
 echo '[deps] Устанавливаю PipeWire для Wayland из локального набора RPM'
-dnf --noplugins --disablerepo='*' \
-    --repofrompath="de-pipewire-usb,$source_uri" --enablerepo=de-pipewire-usb \
-    --setopt=de-pipewire-usb.gpgcheck=1 \
-    --setopt=de-pipewire-usb.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ROSA \
-    --setopt=install_weak_deps=False \
-    -y install pipewire.x86_64 pipewire-gstreamer.x86_64 wireplumber.x86_64
+install_pipewire() {
+    dnf --noplugins --disablerepo='*' \
+        --repofrompath="de-pipewire-usb,$source_uri" --enablerepo=de-pipewire-usb \
+        --setopt=de-pipewire-usb.gpgcheck=1 \
+        --setopt=de-pipewire-usb.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ROSA \
+        --setopt=install_weak_deps=False "$@" \
+        -y install pipewire.x86_64 pipewire-gstreamer.x86_64 wireplumber.x86_64
+}
+
+if ! install_pipewire; then
+    echo '[deps] Дополняю зависимости PipeWire из подписанного репозитория ROSA'
+    install_pipewire --enablerepo=mirror-rosa-x86_64-main \
+        --setopt=mirror-rosa-x86_64-main.gpgcheck=1 \
+        --setopt=mirror-rosa-x86_64-main.timeout=15 \
+        --setopt=mirror-rosa-x86_64-main.retries=2
+fi
+rpm -q pipewire pipewire-gstreamer wireplumber >/dev/null
