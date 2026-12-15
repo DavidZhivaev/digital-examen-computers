@@ -1,4 +1,5 @@
 """Start desktop assistance as the active session user and relay only while authorized."""
+from collections import deque
 import base64
 import hashlib
 import http.client
@@ -67,13 +68,64 @@ def pack_frame(frame, previous):
     return frame, 0
 
 
+def keyframe(frame):
+    return frame.startswith(b"AVC\x01")
+
+
+class SupportTraffic:
+    def __init__(self):
+        self.tx = self.rx = 0
+        self.lock = threading.Lock()
+        self.samples = deque(maxlen=10)
+
+    def count(self, tx=0, rx=0):
+        with self.lock:
+            self.tx += tx
+            self.rx += rx
+
+    def sample(self, stop):
+        path = os.path.join(de_common.RUN_DIR, "support-traffic.json")
+        started = time.monotonic()
+        with self.lock:
+            baseline_tx, baseline_rx = self.tx, self.rx
+        try:
+            de_common.write_file(path, "[]")
+            while not stop.wait(max(0, started + 3 - time.monotonic())):
+                now = time.monotonic()
+                with self.lock:
+                    tx, rx = self.tx, self.rx
+                self.samples.append([time.time(), now - started, tx - baseline_tx, rx - baseline_rx])
+                started, baseline_tx, baseline_rx = now, tx, rx
+                de_common.write_file(path, json.dumps(list(self.samples)))
+        except OSError as error:
+            de_common.log("de-support", "traffic: " + type(error).__name__)
+
+
+class SupportConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port, traffic):
+        super().__init__(host, port, timeout=4)
+        self.traffic = traffic
+
+    def send(self, data):
+        super().send(data)
+        self.traffic.count(tx=len(data))
+
+    def getresponse(self):
+        response = super().getresponse()
+        status_line = f"HTTP/1.{response.version % 10} {response.status} {response.reason}\r\n"
+        headers = sum(len(key) + len(value) + 4 for key, value in response.getheaders())
+        self.traffic.count(rx=len(status_line) + headers + 2)
+        return response
+
+
 class Transport:
-    def __init__(self, sid):
+    def __init__(self, sid, traffic=None):
         self.target = urllib.parse.urlsplit(de_common.setting("DE_SCREEN_URL"))
         if self.target.scheme != "https" or not self.target.hostname or self.target.username:
             raise ValueError("Invalid assistance endpoint")
         self.query = urllib.parse.urlencode(dict(computer=de_common.computer(), session=sid))
-        self.conn = http.client.HTTPSConnection(self.target.hostname, self.target.port, timeout=4)
+        self.traffic = traffic or SupportTraffic()
+        self.conn = SupportConnection(self.target.hostname, self.target.port, self.traffic)
         self.secret = de_common.secret("screen")
 
     def path(self, action):
@@ -110,7 +162,7 @@ class Transport:
         mask = os.urandom(4)
         key = (mask * ((size + 3) // 4))[:size]
         data = (int.from_bytes(key, "little") ^ int.from_bytes(packet, "little")).to_bytes(size, "little")
-        self.conn.sock.sendall(header + mask + data)
+        self.conn.send(header + mask + data)
 
     def stream_packet(self, payload, length):
         self.websocket_packet(2, struct.pack("!I", length) + payload)
@@ -131,6 +183,7 @@ class Transport:
         self.conn.request("GET" if body is None else "POST", self.path(action), body, headers)
         answer = self.conn.getresponse()
         data = answer.read(131072)
+        self.traffic.count(rx=len(data))
         if answer.status in (408, 502, 503, 504):
             raise OSError("Temporary assistance transport error")
         if answer.status != 200:
@@ -139,9 +192,14 @@ class Transport:
 
 
 class Assistance:
-    def __init__(self, sid, login):
+    def __init__(self, sid, login, h264=False):
         self.sid = sid
         self.login = login
+        self.h264 = h264
+        self.traffic = SupportTraffic()
+        self.video = deque()
+        self.video_seen = False
+        self.video_gap = True
         self.stop = threading.Event()
         self.closed = threading.Event()
         self.frames = threading.Condition()
@@ -155,7 +213,7 @@ class Assistance:
         return transport.request("state-in", values)["status"]
 
     def read_output(self):
-        transport = Transport(self.sid)
+        transport = Transport(self.sid, self.traffic)
         try:
             while not self.stop.is_set():
                 header = self.process.stdout.read(5)
@@ -169,7 +227,20 @@ class Assistance:
                     break
                 if kind == b"F" and self.active:
                     with self.frames:
-                        self.frame = (time.monotonic_ns(), data)
+                        sample = (time.monotonic_ns(), data)
+                        if data.startswith(b"AVC"):
+                            if not self.video_seen:
+                                self.frame = None
+                                self.video_seen = True
+                            if len(self.video) >= 10:
+                                self.video.clear()
+                                self.video_gap = True
+                            if keyframe(data):
+                                self.video_gap = False
+                            if not self.video_gap:
+                                self.video.append(sample)
+                        else:
+                            self.frame = sample
                         self.frames.notify()
                 elif kind == b"S":
                     status = data.decode()
@@ -178,6 +249,7 @@ class Assistance:
                         if not self.active:
                             break
                         self.finished = "closed"
+                        threading.Thread(target=self.traffic.sample, args=(self.stop,), daemon=True).start()
                     elif status in {"denied", "unavailable", "closed"}:
                         self.finished = status
                         break
@@ -194,18 +266,21 @@ class Assistance:
 
     def take_frame(self):
         with self.frames:
-            self.frames.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=.5)
+            self.frames.wait_for(lambda: self.frame is not None or self.video or self.stop.is_set(), timeout=.5)
+            if self.video:
+                return self.video.popleft()
             frame, self.frame = self.frame, None
             return frame
 
     def stream_frames(self, route):
-        transport = Transport(self.sid)
+        transport = Transport(self.sid, self.traffic)
         base = acknowledged = self.frame_version
         sent = 0
         deadline = time.monotonic() + 4
         previous = None
         frame = None
         confirmed = False
+        video_ready = False
         try:
             while frame is None and not self.stop.is_set():
                 frame = self.take_frame()
@@ -225,7 +300,15 @@ class Assistance:
                 else:
                     if acknowledged >= base + sent:
                         deadline = now + 4
-                    payload, length = pack_frame(frame[1], previous[1] if previous else b"")
+                    media = frame[1]
+                    if media.startswith(b"AVC"):
+                        video_ready = video_ready or keyframe(media)
+                        if not video_ready:
+                            frame = self.take_frame()
+                            continue
+                        payload, length = media, 0
+                    else:
+                        payload, length = pack_frame(media, previous[1] if previous else b"")
                     transport.stream_packet(payload, length)
                     previous = frame
                     sent += 1
@@ -237,7 +320,7 @@ class Assistance:
         finally:
             transport.conn.close()
             with self.frames:
-                if self.frame is None:
+                if self.frame is None and not self.video_seen:
                     self.frame = frame or previous or None
         return confirmed
 
@@ -251,7 +334,7 @@ class Assistance:
                 break
         if self.stop.is_set():
             return
-        if lanes == 4:
+        if lanes == 4 and not self.h264:
             for lane in (2, 3, 4):
                 threading.Thread(target=self.upload_lane, args=(lane,), daemon=True).start()
             self.upload_lane(1)
@@ -259,8 +342,9 @@ class Assistance:
             self.upload_lane(None)
 
     def upload_lane(self, lane):
-        transport = Transport(self.sid)
+        transport = Transport(self.sid, self.traffic)
         previous, version = b"", None
+        video_ready = False
         try:
             while not self.stop.is_set():
                 sample = self.take_frame()
@@ -269,7 +353,13 @@ class Assistance:
                 stamp, frame = sample
                 capture = (lane, stamp) if lane else None
                 try:
-                    candidate, length = pack_frame(frame, previous)
+                    if frame.startswith(b"AVC"):
+                        video_ready = video_ready or keyframe(frame)
+                        if not video_ready:
+                            continue
+                        candidate, length = frame, 0
+                    else:
+                        candidate, length = pack_frame(frame, previous)
                     delta = (version, length) if length and version is not None else None
                     answer = transport.request("frame-in", candidate, raw=True, delta=delta, capture=capture)
                     if answer.get("need_full"):
@@ -278,6 +368,7 @@ class Assistance:
                     previous = frame if version is not None else b""
                 except (OSError, http.client.HTTPException):
                     previous, version = b"", None
+                    video_ready = False
                     transport.conn.close()
                     continue
                 if answer["status"] != "active":
@@ -304,7 +395,7 @@ class Assistance:
                    LANG="ru_RU.UTF-8")
         self.process = subprocess.Popen(
             ["/usr/bin/setpriv", "--reuid", str(entry.pw_uid), "--regid", str(entry.pw_gid),
-             "--init-groups", "--no-new-privs", "/usr/bin/python3", "-u", HELPER, session["Type"]],
+             "--init-groups", "--no-new-privs", "/usr/bin/python3", "-u", HELPER, session["Type"], "h264" if self.h264 else "jpeg"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=env, cwd="/", start_new_session=True,
         )
@@ -313,7 +404,7 @@ class Assistance:
         global CURRENT
         transport = None
         try:
-            transport = Transport(self.sid)
+            transport = Transport(self.sid, self.traffic)
             opening = transport.request("poll")
             if opening["status"] != "pending" or self.stop.is_set() or de_freeze.frozen():
                 return
@@ -403,7 +494,7 @@ def start(command):
         return
     with LOCK:
         if CURRENT is None and not de_freeze.frozen():
-            CURRENT = Assistance(sid, login)
+            CURRENT = Assistance(sid, login, h264=command.get("h264") is True)
             threading.Thread(target=CURRENT.run, daemon=True).start()
 
 

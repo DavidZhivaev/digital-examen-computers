@@ -3,6 +3,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import secrets
 import select
 import struct
@@ -21,8 +22,30 @@ REMOTE = "org.freedesktop.portal.RemoteDesktop"
 SCREEN = "org.freedesktop.portal.ScreenCast"
 MAX_FRAME = 4 * 1024 * 1024
 # Raising the cap can overload classroom links and delay remote input.
-FRAME_RATE = 8
+FRAME_RATE = 5
 FRAME_INTERVAL = 1 / FRAME_RATE
+AUD = re.compile(rb"\x00\x00\x01\x09")
+IDR = re.compile(rb"\x00\x00\x01[\x05\x25\x45\x65]")
+
+
+def screen_size(width, height):
+    scale = min(1, 1280 / width, 720 / height)
+    return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
+
+
+def h264_available(backend):
+    try:
+        if isinstance(backend, PortalInput):
+            return all(subprocess.run(
+                ["/usr/bin/gst-inspect-1.0", plugin], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=3,
+            ).returncode == 0 for plugin in ("x264enc", "h264parse"))
+        return bool(re.search(rb"\blibx264\b", subprocess.check_output(
+            ["/usr/bin/ffmpeg", "-hide_banner", "-encoders"], stderr=subprocess.DEVNULL, timeout=3,
+        )))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
 EMPTY_OPTIONS = dbus.Dictionary({}, signature="sv")
 OUTPUT = threading.Lock()
 BUTTONS = (272, 274, 273, 275, 276)
@@ -141,14 +164,21 @@ class PortalInput:
                 GLib.source_remove(expiry)
             receiver.remove()
 
-    def capture(self):
+    def capture(self, h264=False):
+        width, height = screen_size(self.width, self.height)
+        output_pipeline = [
+            "x264enc", "pass=qual", "quantizer=24", "speed-preset=veryfast", "tune=zerolatency",
+            "aud=true", "byte-stream=true", f"key-int-max={FRAME_RATE}", "option-string=scenecut=0", "!",
+            "h264parse", "config-interval=-1", "!",
+            "video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline,level=(string)3.1",
+        ] if h264 else ["jpegenc", "quality=82"]
+        output_pipeline += ["!", "multipartmux", "boundary=de-help"]
         return subprocess.Popen([
             "/usr/bin/gst-launch-1.0", "-q", "pipewiresrc", "fd={}".format(self.fd),
             "path={}".format(self.node), "do-timestamp=true", "!", "queue",
             "leaky=downstream", "max-size-buffers=2", "!", "videorate", f"max-rate={FRAME_RATE}",
-            "!", "videoconvert",
-            "!", "jpegenc", "quality=82", "!", "multipartmux", "boundary=de-help",
-            "!", "fdsink", "fd=1", "sync=false",
+            "!", "videoscale", "!", "videoconvert", "!", f"video/x-raw,format=I420,width={width},height={height}", "!",
+            *output_pipeline, "!", "fdsink", "fd=1", "sync=false",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(self.fd,))
 
     def move(self, x, y):
@@ -205,12 +235,18 @@ class X11Input:
         self.width = self.xlib.XDisplayWidth(self.display, self.screen)
         self.height = self.xlib.XDisplayHeight(self.display, self.screen)
 
-    def capture(self):
+    def capture(self, h264=False):
+        width, height = screen_size(self.width, self.height)
+        encoder = [
+            "-c:v", "libx264", "-profile:v", "baseline", "-level:v", "3.1", "-crf", "24",
+            "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
+            "-g", str(FRAME_RATE), "-x264-params", "aud=1:repeat-headers=1:scenecut=0",
+            "-f", "h264",
+        ] if h264 else ["-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg", "-boundary_tag", "de-help"]
         return subprocess.Popen([
             "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", str(FRAME_RATE),
             "-video_size", "{}x{}".format(self.width, self.height), "-i", os.environ["DISPLAY"],
-            "-an", "-threads", "2", "-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg",
-            "-boundary_tag", "de-help", "pipe:1",
+            "-an", "-vf", f"scale={width}:{height}", "-threads", "2", *encoder, "pipe:1",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def move(self, x, y):
@@ -236,7 +272,7 @@ class X11Input:
         self.xlib.XCloseDisplay(self.display)
 
 
-def jpeg_frames(source):
+def multipart_frames(source):
     while True:
         marker = source.readline(80)
         if not marker:
@@ -263,16 +299,37 @@ def jpeg_frames(source):
         yield frame
 
 
+def h264_frames(source):
+    pending = b""
+    scan = 0
+    while True:
+        chunk = source.read1(65536)
+        if not chunk:
+            return
+        pending += chunk
+        while (match := AUD.search(pending, scan)) is not None:
+            if match.start():
+                frame = pending[:match.start()]
+                if frame.startswith(b"\x00\x00\x01") and len(frame) > 5:
+                    yield frame
+            pending = pending[match.start():]
+            scan = match.end() - match.start()
+        if len(pending) > MAX_FRAME - 4:
+            raise OSError("H.264 access unit is too large")
+        scan = max(scan, len(pending) - 3)
+
+
 class Desktop(QtCore.QObject):
     batch = QtCore.pyqtSignal(object)
     stop = QtCore.pyqtSignal()
     failed = QtCore.pyqtSignal()
 
-    def __init__(self, app, backend, bus):
+    def __init__(self, app, backend, bus, h264=False):
         super().__init__()
         self.app = app
         self.backend = backend
         self.bus = bus
+        self.h264 = h264
         self.pressed_keys = set()
         self.pressed_buttons = set()
         self.clipboard_allowed = not isinstance(backend, PortalInput)
@@ -293,10 +350,14 @@ class Desktop(QtCore.QObject):
 
     def frames(self):
         try:
-            for frame in jpeg_frames(self.capture.stdout):
+            frames = h264_frames if self.h264 and isinstance(self.backend, X11Input) else multipart_frames
+            for frame in frames(self.capture.stdout):
                 if not self.first_frame.is_set():
                     output(b"S", "active")
-                self.latest_frame = frame
+                if self.h264:
+                    output(b"F", b"AVC" + bytes((bool(IDR.search(frame)),)) + frame)
+                else:
+                    self.latest_frame = frame
                 self.first_frame.set()
         except (OSError, ValueError):
             pass
@@ -430,10 +491,11 @@ class Desktop(QtCore.QObject):
 
     def run(self):
         fallback = None
-        self.capture = self.backend.capture()
+        self.capture = self.backend.capture(self.h264)
         threading.Thread(target=self.input, daemon=True).start()
         threading.Thread(target=self.frames, daemon=True).start()
-        threading.Thread(target=self.pace_frames, daemon=True).start()
+        if not self.h264:
+            threading.Thread(target=self.pace_frames, daemon=True).start()
         timer = QtCore.QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: self.capture_failed() if not self.first_frame.is_set() else None)
@@ -480,7 +542,8 @@ def main():
             backend = X11Input()
         else:
             raise OSError("Unknown session type")
-        Desktop(app, backend, bus).run()
+        h264 = sys.argv[2:3] == ["h264"] and h264_available(backend)
+        Desktop(app, backend, bus, h264).run()
     except PortalDenied:
         output(b"S", "denied")
     except (OSError, ValueError, dbus.DBusException, subprocess.SubprocessError) as error:
