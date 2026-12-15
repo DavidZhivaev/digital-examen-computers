@@ -20,7 +20,8 @@ PORTAL = "org.freedesktop.portal.Desktop"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
 SCREEN = "org.freedesktop.portal.ScreenCast"
 MAX_FRAME = 4 * 1024 * 1024
-FRAME_RATE = 12
+# Raising the cap can overload classroom links and delay remote input.
+FRAME_RATE = 8
 FRAME_INTERVAL = 1 / FRAME_RATE
 EMPTY_OPTIONS = dbus.Dictionary({}, signature="sv")
 OUTPUT = threading.Lock()
@@ -291,18 +292,11 @@ class Desktop(QtCore.QObject):
 
     def frames(self):
         try:
-            previous = None
-            paced = isinstance(self.backend, PortalInput)
             for frame in jpeg_frames(self.capture.stdout):
-                if previous is None:
+                if not self.first_frame.is_set():
                     output(b"S", "active")
-                if paced:
-                    self.latest_frame = frame
-                elif frame != previous:
-                    output(b"F", frame)
-                if previous is None:
-                    self.first_frame.set()
-                previous = frame
+                self.latest_frame = frame
+                self.first_frame.set()
         except (OSError, ValueError):
             pass
         self.failed.emit()
@@ -311,15 +305,13 @@ class Desktop(QtCore.QObject):
         if not self.first_frame.wait(8):
             return
         previous = None
-        deadline = time.monotonic()
         try:
             while not self.stopped.is_set():
                 frame = self.latest_frame
                 if frame != previous:
                     output(b"F", frame)
                     previous = frame
-                deadline = max(deadline + FRAME_INTERVAL, time.monotonic() + FRAME_INTERVAL / 2)
-                if self.stopped.wait(max(0, deadline - time.monotonic())):
+                if self.stopped.wait(FRAME_INTERVAL):
                     return
         except OSError:
             self.failed.emit()
@@ -438,8 +430,7 @@ class Desktop(QtCore.QObject):
         self.capture = self.backend.capture()
         threading.Thread(target=self.input, daemon=True).start()
         threading.Thread(target=self.frames, daemon=True).start()
-        if isinstance(self.backend, PortalInput):
-            threading.Thread(target=self.pace_frames, daemon=True).start()
+        threading.Thread(target=self.pace_frames, daemon=True).start()
         timer = QtCore.QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: self.capture_failed() if not self.first_frame.is_set() else None)

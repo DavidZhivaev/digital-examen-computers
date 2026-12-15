@@ -69,6 +69,7 @@ class FreezeTests(unittest.TestCase):
         common.send_json.return_value = {"remove_agent": True, "computer": "5k-100-1"}
         run = Mock()
         namespace = dict(API="https://example.invalid", COMPUTER="5k-100-1", HEARTBEAT_INTERVAL=6,
+                         HEARTBEAT_WAKE=Mock(), SCREEN_LOCK=Mock(),
                          socket=socket, urllib=urllib, de_freeze=SimpleNamespace(frozen=lambda: True),
                          de_common=common, time=time, subprocess=SimpleNamespace(run=run))
         exec(compile(ast.Module(body=[heartbeat], type_ignores=[]), "de-agent", "exec"), namespace)
