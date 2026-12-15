@@ -13,7 +13,8 @@ import zlib
 
 ID = re.compile(r"[0-9a-f]{64}")
 FRAME_LIMIT = 4 * 1024 * 1024
-LEASE = 90
+LEASE = 20
+BACKGROUND_LIMIT = 10 * 60
 PROMPT_LIMIT = 65
 SESSION_LIMIT = 30 * 60
 FRAME_ROUTE = os.environ.get("DE_SUPPORT_FRAME_ROUTE", "")
@@ -29,6 +30,7 @@ class Session:
         self.previous_requests = deque(maxlen=32)
         self.started = self.touched = time.monotonic()
         self.status = "pending"
+        self.background_since = None
         self.frame = self.previous_frame = b""
         self.delta = b""
         self.upload = None
@@ -42,6 +44,7 @@ class Session:
     def finish(self, status="closed"):
         self.status = status
         self.events.clear()
+        self.upload = None
         self.video.clear()
         self.frame = self.previous_frame = b""
         self.delta = b""
@@ -52,7 +55,9 @@ class Session:
         if self.status not in {"pending", "active"}:
             return
         limit = PROMPT_LIMIT if self.status == "pending" else SESSION_LIMIT
-        if now - self.touched > LEASE or now - self.started > limit:
+        if self.background_since is not None and now - self.background_since >= BACKGROUND_LIMIT:
+            self.finish("inactive")
+        elif now - self.touched > LEASE or now - self.started > limit:
             self.finish("expired")
 
 
@@ -79,6 +84,7 @@ def open_session(computer, owner, request_id="", notify=None, h264=False):
                     state.touched = now
                     if request_id and state.request_id != request_id:
                         state.events.clear()
+                        state.background_since = None
                         if state.status == "active":
                             state.events.append({"kind": "release"})
                         if state.request_id:
@@ -452,6 +458,11 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                 if action == "poll" and not post:
                     answer = get_events(state)
                 elif action == "frame-out" and not post:
+                    if state.status in LIVE and (not attachment or state.request_id == attachment):
+                        if param("background") != "1":
+                            state.background_since = None
+                        elif state.background_since is None:
+                            state.background_since = now
                     # Wait and write outside this outer lock.
                     answer = None
                 elif action == "state" and not post:

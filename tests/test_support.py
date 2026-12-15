@@ -4,6 +4,7 @@ import json
 import struct
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import zlib
 
 PATH = Path(__file__).resolve().parents[1] / "screens" / "support.py"
@@ -33,9 +34,10 @@ class SupportTests(unittest.TestCase):
         self.commands = []
 
     def request(self, action, *, value=None, computer="1k-101-1", owner="a" * 64, session="",
-                server=True, agent=None, attachment=""):
+                server=True, agent=None, attachment="", background=""):
         handler = Handler(value, server)
         query = {"computer": [computer], "owner": [owner], "session": [session], "attachment": [attachment]}
+        query["background"] = [background]
         post = action in {"open", "input", "state-in", "close"}
         assert support.handle(handler, "/support/" + action, query, post,
                               lambda name, command: self.commands.append((name, command)), lambda name: name,
@@ -59,6 +61,39 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("close", session=sid)[1]["status"], "closed")
         self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [])
         self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
+
+    def test_viewer_lease_and_background_deadline(self):
+        state = support.Session("1k-101-1", "a" * 64, "b" * 32)
+        state.status = "active"
+        state.started = state.touched = 1000
+        state.expire(1019)
+        self.assertEqual(state.status, "active")
+        state.expire(1021)
+        self.assertEqual(state.status, "expired")
+
+        _, opened = self.request("open", value={"login": "student", "request_id": "c" * 32})
+        sid = opened["session"]
+        state = support.SESSIONS[sid]
+        state.status = "active"
+        with patch.object(support, "send_frame", side_effect=lambda handler, *_: handler.reply(200, {})) as send:
+            self.request("frame-out", session=sid, attachment="b" * 32, background="1")
+            self.assertIsNone(state.background_since)
+            self.request("frame-out", session=sid, attachment="c" * 32, background="1")
+            self.assertIsNotNone(state.background_since)
+            self.request("frame-out", session=sid, attachment="c" * 32)
+            self.assertIsNone(state.background_since)
+            self.request("frame-out", session=sid, attachment="c" * 32, background="1")
+            with patch.object(support.time, "monotonic", return_value=state.background_since + 600):
+                self.request("frame-out", session=sid, attachment="c" * 32)
+            self.assertEqual(send.call_count, 5)
+        self.assertEqual(state.status, "inactive")
+
+    def test_late_close_cannot_end_replacement_tab(self):
+        _, opened = self.request("open", value={"login": "student", "request_id": "a" * 32})
+        sid = opened["session"]
+        self.request("open", value={"login": "student", "request_id": "b" * 32})
+        self.assertEqual(self.request("close", session=sid, attachment="a" * 32)[0], 404)
+        self.assertEqual(self.request("close", session=sid, attachment="b" * 32)[1]["status"], "closed")
 
     def test_h264_negotiation_and_restart_from_recent_keyframe(self):
         status, opened = self.request("open", value={"login": "student", "h264": True})
