@@ -60,6 +60,24 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(self.request("poll", session=sid, agent="1k-101-1")[1]["events"], [])
         self.assertEqual(self.request("input", value=events, session=sid)[0], 409)
 
+    def test_h264_negotiation_and_restart_from_recent_keyframe(self):
+        status, opened = self.request("open", value={"login": "student", "h264": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.commands[0][1]["h264"])
+        state = support.SESSIONS[opened["session"]]
+        key = b"AVC\x01\x00\x00\x01\x65"
+        delta = b"AVC\x00\x00\x00\x01\x41"
+        self.assertFalse(support.store_frame(support.Session("pc", "owner", ""), key, b""))
+        self.assertFalse(support.store_frame(state, delta, b""))
+        for frame in [key, *([delta] * 4), key, *([delta] * 4), key, delta]:
+            self.assertTrue(support.store_frame(state, frame, b""))
+        self.assertEqual(support.frame_after(state, 0), (11, key))
+        self.assertEqual(support.frame_after(state, 4), (11, key))
+        self.assertEqual(support.frame_after(state, 11), (12, delta))
+        self.assertEqual(support.frame_after(state, 12), (12, b""))
+        state.finish()
+        self.assertFalse(state.video)
+
     def test_frame_packets_cross_http_chunk_boundaries(self):
         first = struct.pack("!II", 3, 0) + b"jpg"
         second = struct.pack("!II", 2, 3) + b"xx"

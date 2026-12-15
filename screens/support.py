@@ -20,10 +20,12 @@ FRAME_ROUTE = os.environ.get("DE_SUPPORT_FRAME_ROUTE", "")
 
 
 class Session:
-    def __init__(self, computer, owner, request_id):
+    def __init__(self, computer, owner, request_id, h264=False):
         self.computer = computer
         self.owner = owner
         self.request_id = request_id
+        self.h264 = h264
+        self.video = deque(maxlen=16)
         self.previous_requests = deque(maxlen=32)
         self.started = self.touched = time.monotonic()
         self.status = "pending"
@@ -40,6 +42,7 @@ class Session:
     def finish(self, status="closed"):
         self.status = status
         self.events.clear()
+        self.video.clear()
         self.frame = self.previous_frame = b""
         self.delta = b""
         self.lanes.clear()
@@ -58,7 +61,7 @@ SESSIONS = {}
 LIVE = {"pending", "active"}
 
 
-def open_session(computer, owner, request_id="", notify=None):
+def open_session(computer, owner, request_id="", notify=None, h264=False):
     now = time.monotonic()
     for sid, state in list(SESSIONS.items()):
         state.expire(now)
@@ -71,6 +74,8 @@ def open_session(computer, owner, request_id="", notify=None):
                 if request_id and request_id in state.previous_requests:
                     return sid
                 if state.status in LIVE:
+                    if state.h264 and not h264:
+                        raise ValueError("Текущий сеанс использует H.264")
                     state.touched = now
                     if request_id and state.request_id != request_id:
                         state.events.clear()
@@ -87,7 +92,7 @@ def open_session(computer, owner, request_id="", notify=None):
     if len(SESSIONS) >= 128:
         raise ValueError("Слишком много запросов помощи")
     sid = secrets.token_hex(32)
-    SESSIONS[sid] = Session(computer, owner, request_id)
+    SESSIONS[sid] = Session(computer, owner, request_id, h264)
     if notify is not None:
         notify(sid)
     return sid
@@ -111,21 +116,35 @@ def computer_restarted(computer, reported_at):
         CHANGED.notify_all()
 
 
+def frame_after(state, after):
+    if state.video:
+        for version, frame in state.video:
+            if after and state.version - after <= 5 and version == after + 1:
+                return version, frame
+        for version, frame in reversed(state.video):
+            if version > after and frame.startswith(b"AVC\x01"):
+                return version, frame
+        return after, b""
+    return state.version, state.frame if state.version > after else b""
+
+
 def send_frame(handler, state, after, delta=False, attachment=""):
     with CHANGED:
         deadline = time.monotonic() + 2
-        while (state.status in LIVE and state.version <= after
+        version, frame = frame_after(state, after)
+        while (state.status in LIVE and not frame
                and (not attachment or state.request_id == attachment)):
             left = deadline - time.monotonic()
             if left <= 0:
                 break
             CHANGED.wait(left)
             state.expire(time.monotonic())
-        frame = state.frame if state.version > after else b""
-        status, version = state.status, state.version
+            version, frame = frame_after(state, after)
+        status = state.status
         if attachment and state.request_id != attachment:
             status, frame = "superseded", b""
-        previous = state.previous_frame if delta and after == version - 1 else b""
+        video = frame.startswith(b"AVC")
+        previous = state.previous_frame if delta and not video and after == version - 1 else b""
         packed = state.delta if previous else b""
     headers = {}
     if frame and previous:
@@ -137,7 +156,10 @@ def send_frame(handler, state, after, delta=False, attachment=""):
             headers = {"X-De-Frame-Delta": str(after), "X-De-Frame-Length": str(len(frame))}
             frame = packed
     handler.send_response(200)
-    handler.send_header("Content-Type", "image/jpeg" if frame else "application/octet-stream")
+    media_type = "video/h264" if video else "image/jpeg" if frame else "application/octet-stream"
+    if video:
+        frame = frame[3:]
+    handler.send_header("Content-Type", media_type)
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("X-De-Support-Status", status)
     handler.send_header("X-De-Frame-Version", str(version))
@@ -174,7 +196,17 @@ def valid_frame(frame):
 
 
 def store_frame(state, frame, delta):
-    if not valid_frame(frame):
+    if (state.h264 and not delta and frame[:4] in (b"AVC\x00", b"AVC\x01")
+            and frame[4:].startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01"))):
+        if not state.video and frame[3] != 1:
+            return False
+        state.frame = state.previous_frame = state.delta = b""
+        state.version += 1
+        state.video.append((state.version, frame))
+        while len(state.video) > 1 and sum(len(unit) for _, unit in state.video) > FRAME_LIMIT:
+            state.video.popleft()
+        return True
+    if state.video or not valid_frame(frame):
         return False
     state.previous_frame, state.frame = state.frame, frame
     state.delta = delta
@@ -399,9 +431,12 @@ def handle(handler, route, query, post, queue_command, safe_name, device_allowed
                 request_id = payload.get("request_id", "")
                 if not isinstance(request_id, str) or (request_id and not re.fullmatch(r"[a-f0-9]{32}", request_id)):
                     raise ValueError("Некорректный идентификатор запроса помощи")
+                h264 = payload.get("h264") is True
+
                 def notify(sid):
-                    queue_command(computer, dict(name="support-open", session=sid, login=login))
-                sid = open_session(computer, owner, request_id, notify)
+                    queue_command(computer, dict(name="support-open", session=sid, login=login, h264=h264))
+
+                sid = open_session(computer, owner, request_id, notify, h264=h264)
                 answer = dict(session=sid, input_seq=SESSIONS[sid].input_seq)
             else:
                 state = SESSIONS.get(sid) if ID.fullmatch(sid) else None
