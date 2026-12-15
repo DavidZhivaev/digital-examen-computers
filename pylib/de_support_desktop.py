@@ -20,7 +20,8 @@ PORTAL = "org.freedesktop.portal.Desktop"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
 SCREEN = "org.freedesktop.portal.ScreenCast"
 MAX_FRAME = 4 * 1024 * 1024
-FRAME_INTERVAL = .2
+FRAME_RATE = 12
+FRAME_INTERVAL = 1 / FRAME_RATE
 EMPTY_OPTIONS = dbus.Dictionary({}, signature="sv")
 OUTPUT = threading.Lock()
 BUTTONS = (272, 274, 273, 275, 276)
@@ -204,7 +205,7 @@ class X11Input:
 
     def capture(self):
         return subprocess.Popen([
-            "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", "5",
+            "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", str(FRAME_RATE),
             "-video_size", "{}x{}".format(self.width, self.height), "-i", os.environ["DISPLAY"],
             "-an", "-threads", "2", "-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg",
             "-boundary_tag", "de-help", "pipe:1",
@@ -317,7 +318,7 @@ class Desktop(QtCore.QObject):
                 if frame != previous:
                     output(b"F", frame)
                     previous = frame
-                deadline = max(deadline + FRAME_INTERVAL, time.monotonic() + .15)
+                deadline = max(deadline + FRAME_INTERVAL, time.monotonic() + FRAME_INTERVAL / 2)
                 if self.stopped.wait(max(0, deadline - time.monotonic())):
                     return
         except OSError:
@@ -391,9 +392,9 @@ class Desktop(QtCore.QObject):
                 output(b"C", text[:8192])
 
     def apply(self, events):
-        if self.awaiting_clipboard:
-            return
         for event in events:
+            if self.awaiting_clipboard and event.get("kind") != "release":
+                continue
             kind = event.get("kind")
             x, y = event.get("x"), event.get("y")
             if kind in {"move", "button"} and all(
@@ -407,7 +408,7 @@ class Desktop(QtCore.QObject):
                     (self.pressed_buttons.add if down else self.pressed_buttons.discard)(button)
             elif kind == "key" and type(down) is bool and isinstance(event.get("code"), str):
                 code = KEYS.get(event["code"])
-                if code is not None:
+                if code is not None and down != (code in self.pressed_keys):
                     self.backend.key(code, down)
                     (self.pressed_keys.add if down else self.pressed_keys.discard)(code)
             elif kind == "wheel":
