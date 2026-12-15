@@ -145,7 +145,8 @@ class PortalInput:
         return subprocess.Popen([
             "/usr/bin/gst-launch-1.0", "-q", "pipewiresrc", "fd={}".format(self.fd),
             "path={}".format(self.node), "do-timestamp=true", "!", "queue",
-            "leaky=downstream", "max-size-buffers=2", "!", "videoconvert",
+            "leaky=downstream", "max-size-buffers=2", "!", "videorate", f"max-rate={FRAME_RATE}",
+            "!", "videoconvert",
             "!", "jpegenc", "quality=82", "!", "multipartmux", "boundary=de-help",
             "!", "fdsink", "fd=1", "sync=false",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(self.fd,))
