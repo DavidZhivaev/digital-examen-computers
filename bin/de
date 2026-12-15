@@ -142,6 +142,34 @@ def traffic_duration(value):
     return seconds
 
 
+def traffic_row(number, start, finish, tx, rx):
+    stamp = "%H:%M:%S"
+    interval = f"{time.strftime(stamp, time.localtime(start))}–{time.strftime(stamp, time.localtime(finish))}"
+    print(f"{number:2d}  {interval}       {finish - start:7.2f}"
+          f"  {tx:8.3f}  {rx:8.3f}  {tx + rx:8.3f}", flush=True)
+
+
+def recent_traffic():
+    try:
+        samples = json.loads((STATE / "support-traffic.json").read_text())
+    except (OSError, ValueError):
+        samples = []
+    cutoff = time.time() - 300
+    samples = [row for row in samples if row[0] > cutoff][-10:]
+    if not samples:
+        print("Пока нет полных интервалов удалённого управления.")
+        return
+    print("Удалённое управление, последние интервалы. Скорость в Мбит/с.")
+    print("№   Интервал                Секунды  Отправка     Приём     Всего")
+    duration = transferred = 0
+    for number, (end, seconds, tx, rx) in enumerate(samples, 1):
+        rate = 8 / (seconds * 1_000_000)
+        traffic_row(number, end - seconds, end, tx * rate, rx * rate)
+        duration += seconds
+        transferred += tx + rx
+    print(f"Среднее за {duration:.2f} с: {transferred * 8 / (duration * 1_000_000):.3f} Мбит/с")
+
+
 def traffic_time(duration):
     epoch, started, tx, rx = control("traffic-snapshot")["traffic"]
     wall_offset = time.time() - time.monotonic()
@@ -166,10 +194,7 @@ def traffic_time(duration):
             previous_time, tx, rx = now, current_tx, current_rx
         tx_mean, rx_mean = tx_rates / steps, rx_rates / steps
         total += tx_mean + rx_mean
-        start = time.strftime("%H:%M:%S", time.localtime(wall_offset + interval_start))
-        finish = time.strftime("%H:%M:%S", time.localtime(wall_offset + previous_time))
-        print(f"{part+1:2d}  {start}–{finish}       {previous_time - interval_start:7.2f}"
-              f"  {tx_mean:8.3f}  {rx_mean:8.3f}  {tx_mean + rx_mean:8.3f}", flush=True)
+        traffic_row(part + 1, wall_offset + interval_start, wall_offset + previous_time, tx_mean, rx_mean)
     print(f"Среднее за {previous_time - started:.2f} с: {total / 10:.3f} Мбит/с")
 
 
@@ -207,8 +232,8 @@ def main():
     parsers = {name: commands.add_parser(name, help=description, description=description)
                for name, description in descriptions.items()}
     parsers["traffic"].add_argument("mode", choices=("time",))
-    parsers["traffic"].add_argument("duration", nargs="?", type=traffic_duration, default=30,
-                                    help="Длительность замера, например 120s, 120с, 2м или 1h. По умолчанию 30s.")
+    parsers["traffic"].add_argument("duration", nargs="?", type=traffic_duration,
+                                    help="Длительность, например 120s, 120с, 2м или 1h. Без неё выводится история.")
     parsers["ssh"].add_argument("computer", help="Hostname компьютера, например m1580-5-100-1")
     parsers["ssh"].add_argument("user", nargs="?", help="Учётная запись на целевом компьютере")
     for name in ("adblocker", "vpn"):
@@ -230,7 +255,10 @@ def main():
         return
     if args.action == "traffic":
         try:
-            traffic_time(args.duration)
+            if args.duration is None:
+                recent_traffic()
+            else:
+                traffic_time(args.duration)
         except KeyboardInterrupt:
             sys.exit(130)
         return
