@@ -72,7 +72,7 @@ else
     touch "$state/pipewire-deps-error"
     echo "[deps] PipeWire не установлен, агент продолжает установку. Диагностика: $state/pipewire-deps.log" >&2
 fi
-for asset in block.html error.html direct-sites.txt; do
+for asset in block.html error.html direct-sites.txt screen-lock.svg; do
     install -m 0644 "$here/config/$asset" "/etc/digital-examen/$asset"
 done
 manifest=$(mktemp "$state/.installed-files.XXXXXX")

@@ -3,6 +3,7 @@
 import json
 import os
 import pwd
+import secrets
 import socket
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import de_common
 import de_freeze
 import de_terminal
 import de_support
+import de_screen_lock
 import de_control
 import de_inspection
 import de_learned
@@ -37,6 +39,8 @@ EXEC_TIMEOUT = int(de_common.setting("DE_AGENT_EXEC_TIMEOUT", "30"))
 STATS_INTERVAL = 5
 HEARTBEAT_INTERVAL = 6
 COMMAND_SIGNAL = threading.Event()
+HEARTBEAT_WAKE = threading.Event()
+SCREEN_LOCK = de_screen_lock.ScreenLock(COMPUTER)
 
 
 def log(message):
@@ -118,7 +122,8 @@ def apply(command):
         return
 
     if name == "policy":
-        # Only the authoritative heartbeat may change suspension; queued policies can be stale.
+        if command.get("policy", {}).get("refresh_heartbeat") is True:
+            HEARTBEAT_WAKE.set()
         return
 
     if name == "close-tab":
@@ -314,6 +319,8 @@ def save_heartbeat_policy(answer):
             de_common.write_file(de_common.SCREEN_ENABLED_FILE, enabled)
         save_policy(policy)
         freezing = policy.get("frozen") is True
+        if freezing:
+            SCREEN_LOCK.close()
         de_freeze.apply(freezing)
         if freezing:
             de_tabs.activate(None, None, [], False)
@@ -328,6 +335,7 @@ def heartbeat_loop(frozen_only=False):
                  if line.startswith("btime ")), None)
     last_conflict = ""
     while True:
+        HEARTBEAT_WAKE.clear()
         deadline = time.monotonic() + HEARTBEAT_INTERVAL
         hostname = socket.gethostname()
         frozen = de_freeze.frozen()
@@ -337,8 +345,12 @@ def heartbeat_loop(frozen_only=False):
         url = API.rstrip("/") + "/api/computers/device/heartbeat"
         payload = {"computer": COMPUTER, "online": True,
                    "boot": boot, "command_jobs": not frozen}
+        probe = None
         if not frozen:
             payload["login"] = de_common.current_user()
+            if not moved and url.startswith("https://"):
+                probe = secrets.token_hex(16)
+                payload["screen_lock_probe"] = probe
         network = None if frozen else de_network_events.snapshot(time.time())
         if network is not None:
             payload["network"] = network
@@ -349,7 +361,7 @@ def heartbeat_loop(frozen_only=False):
             payload.update(hostname=hostname, sync_screen=moved)
         try:
             try:
-                answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL)
+                answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL, direct=bool(probe))
             except urllib.error.HTTPError as error:
                 if moved and error.code == 409:
                     if target != last_conflict:
@@ -365,6 +377,7 @@ def heartbeat_loop(frozen_only=False):
                 payload["computer"] = target
                 answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL, identity=target)
             if answer.get("remove_agent") is True and answer.get("computer") == COMPUTER:
+                SCREEN_LOCK.close()
                 subprocess.run([
                     "systemd-run", "--unit=de-agent-removal", "--collect", "/bin/sh",
                     "/opt/digital-examen-computers/delete.sh",
@@ -377,6 +390,8 @@ def heartbeat_loop(frozen_only=False):
             if report:
                 de_lesson_activity.acknowledged(report)
             save_heartbeat_policy(answer)
+            if not de_freeze.frozen():
+                SCREEN_LOCK.receive(answer, probe)
             if de_freeze.frozen():
                 if not frozen_only:
                     subprocess.run(["systemctl", "--no-block", "restart", "de-agent.service"],
@@ -404,7 +419,7 @@ def heartbeat_loop(frozen_only=False):
                     de_common.write_file(de_common.SCREEN_ENABLED_FILE, "0")
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-        time.sleep(max(0, deadline - time.monotonic()))
+        HEARTBEAT_WAKE.wait(max(0, deadline - time.monotonic()))
 
 
 def command_jobs_loop():
@@ -510,6 +525,7 @@ def main():
 
 
 def stop(_signum, _frame):
+    SCREEN_LOCK.close()
     de_support.close()
     de_terminal.close_all()
     raise SystemExit(0)

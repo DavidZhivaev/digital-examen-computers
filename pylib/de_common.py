@@ -119,13 +119,19 @@ def run(command, seconds=10, env=None):
     return done.returncode, done.stdout.decode("utf-8", "replace")
 
 
-def send_json(url, payload, kind="proxy", seconds=20, identity=None):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_json(url, payload, kind="proxy", seconds=20, identity=None, direct=False):
     request = urllib.request.Request(url, data=json.dumps(payload).encode())
     request.add_header("Content-Type", "application/json")
     request.add_header("X-De-Computer", identity or computer())
     request.add_header("X-De-Secret", secret(kind))
-    answer = urllib.request.urlopen(request, timeout=seconds)
-    return json.loads(answer.read().decode("utf-8"))
+    opener = urllib.request.build_opener(NoRedirect()).open if direct else urllib.request.urlopen
+    with opener(request, timeout=seconds) as answer:
+        return json.loads(answer.read().decode("utf-8"))
 
 
 def loginctl():
