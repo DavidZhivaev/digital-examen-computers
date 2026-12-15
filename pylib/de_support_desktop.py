@@ -362,11 +362,13 @@ class Desktop(QtCore.QObject):
                 return True
             except dbus.DBusException:
                 return None
-        elif put is None:
-            return self.app.clipboard().text()
-        else:
-            self.app.clipboard().setText(put)
-            return True
+        clipboard = self.app.clipboard()
+        if put is None:
+            mime = clipboard.mimeData()
+            return mime.text() if mime and mime.hasText() else None
+        clipboard.setText(put)
+        self.app.sync()
+        return clipboard.ownsClipboard()
 
     def release(self):
         for code in self.pressed_keys:
