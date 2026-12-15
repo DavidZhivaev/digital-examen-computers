@@ -74,31 +74,61 @@ def keyframe(frame):
 
 class SupportTraffic:
     def __init__(self):
+        self.epoch = time.monotonic_ns()
         self.tx = self.rx = 0
         self.lock = threading.Lock()
-        self.samples = deque(maxlen=10)
+        self.samples = None
 
     def count(self, tx=0, rx=0):
         with self.lock:
             self.tx += tx
             self.rx += rx
 
-    def sample(self, stop):
-        path = os.path.join(de_common.RUN_DIR, "support-traffic.json")
-        started = time.monotonic()
+    def snapshot(self):
         with self.lock:
-            baseline_tx, baseline_rx = self.tx, self.rx
+            return self.epoch, time.monotonic(), self.tx, self.rx
+
+    def retain(self, sample=None, clear=False):
+        path = os.path.join(de_common.RUN_DIR, "support-traffic.json")
         try:
-            de_common.write_file(path, "[]")
-            while not stop.wait(max(0, started + 3 - time.monotonic())):
-                now = time.monotonic()
-                with self.lock:
-                    tx, rx = self.tx, self.rx
-                self.samples.append([time.time(), now - started, tx - baseline_tx, rx - baseline_rx])
-                started, baseline_tx, baseline_rx = now, tx, rx
-                de_common.write_file(path, json.dumps(list(self.samples)))
+            with self.lock:
+                if clear:
+                    self.samples = deque(maxlen=101)
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+                    return
+                if self.samples is None:
+                    try:
+                        stored = json.loads(de_common.read_file(path) or "[]")
+                    except ValueError:
+                        stored = []
+                    self.samples = deque(stored if isinstance(stored, list) else [], maxlen=101)
+                cutoff = time.time() - 300
+                retained = deque(
+                    (row for row in self.samples if isinstance(row, list) and len(row) == 4
+                     and isinstance(row[0], (int, float)) and cutoff < row[0]),
+                    maxlen=101,
+                )
+                if sample is None and len(retained) == len(self.samples):
+                    return
+                if sample is not None:
+                    retained.append(sample)
+                de_common.write_file(path, json.dumps(list(retained)))
+                self.samples = retained
         except OSError as error:
             de_common.log("de-support", "traffic: " + type(error).__name__)
+
+    def sample(self, stop):
+        _, started, baseline_tx, baseline_rx = self.snapshot()
+        while not stop.wait(max(0, started + 3 - time.monotonic())):
+            _, now, tx, rx = self.snapshot()
+            self.retain([time.time(), now - started, tx - baseline_tx, rx - baseline_rx])
+            started, baseline_tx, baseline_rx = now, tx, rx
+
+
+TRAFFIC = SupportTraffic()
 
 
 class SupportConnection(http.client.HTTPSConnection):
@@ -124,7 +154,7 @@ class Transport:
         if self.target.scheme != "https" or not self.target.hostname or self.target.username:
             raise ValueError("Invalid assistance endpoint")
         self.query = urllib.parse.urlencode(dict(computer=de_common.computer(), session=sid))
-        self.traffic = traffic or SupportTraffic()
+        self.traffic = traffic or TRAFFIC
         self.conn = SupportConnection(self.target.hostname, self.target.port, self.traffic)
         self.secret = de_common.secret("screen")
 
@@ -196,7 +226,7 @@ class Assistance:
         self.sid = sid
         self.login = login
         self.h264 = h264
-        self.traffic = SupportTraffic()
+        self.traffic = TRAFFIC
         self.video = deque()
         self.video_seen = False
         self.video_gap = True

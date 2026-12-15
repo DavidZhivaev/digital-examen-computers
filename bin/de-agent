@@ -235,6 +235,7 @@ def stats_loop():
         time.sleep(STATS_INTERVAL)
         if de_freeze.frozen():
             continue
+        de_support.TRAFFIC.retain()
         free_disk, total_disk = disk_numbers()
         free_memory, total_memory = memory_numbers()
 
@@ -319,6 +320,7 @@ def save_heartbeat_policy(answer):
             de_common.write_file(de_common.SCREEN_ENABLED_FILE, enabled)
         save_policy(policy)
         freezing = policy.get("frozen") is True
+        newly_frozen = freezing and not de_freeze.frozen()
         if freezing:
             SCREEN_LOCK.close()
         de_freeze.apply(freezing)
@@ -328,6 +330,8 @@ def save_heartbeat_policy(answer):
             de_lesson_activity.configure(None)
             de_terminal.close_all()
             de_support.close(wait=1)
+            if newly_frozen:
+                de_support.TRAFFIC.retain(clear=True)
 
 
 def heartbeat_loop(frozen_only=False):
