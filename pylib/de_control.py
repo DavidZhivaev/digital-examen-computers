@@ -12,6 +12,7 @@ import de_block_history
 import de_common
 import de_freeze
 import de_lesson_activity
+import de_support
 import de_telegram
 
 RUN = Path(de_common.RUN_DIR)
@@ -28,7 +29,9 @@ class Control(socketserver.StreamRequestHandler):
             if de_freeze.frozen():
                 raise ValueError("Компьютер заморожен")
             action = message.get("action")
-            if action == "history":
+            if action == "traffic-snapshot":
+                result = {"traffic": de_support.TRAFFIC.snapshot()}
+            elif action == "history":
                 rows = de_block_history.read()
                 if not de_common.is_admin(pwd.getpwuid(uid).pw_name):
                     rows = [[stamp, urlsplit(url).netloc, reason, group, trigger]
