@@ -335,6 +335,14 @@ def save_heartbeat_policy(answer):
 
 
 def heartbeat_loop(frozen_only=False):
+    client = de_common.HeartbeatClient()
+    try:
+        run_heartbeat(client, frozen_only)
+    finally:
+        client.close()
+
+
+def run_heartbeat(client, frozen_only):
     boot = next((int(line.split()[1]) for line in de_common.read_file("/proc/stat").splitlines()
                  if line.startswith("btime ")), None)
     last_conflict = ""
@@ -365,21 +373,21 @@ def heartbeat_loop(frozen_only=False):
             payload.update(hostname=hostname, sync_screen=moved)
         try:
             try:
-                answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL, direct=bool(probe))
+                answer = client.send(url, payload, HEARTBEAT_INTERVAL, direct=bool(probe))
             except urllib.error.HTTPError as error:
                 if moved and error.code == 409:
                     if target != last_conflict:
                         log("место %s занято. Удалите прежнее устройство в настройках кабинета" % target)
                         last_conflict = target
                     payload.pop("hostname", None)
-                    answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL)
+                    answer = client.send(url, payload, HEARTBEAT_INTERVAL)
                     save_heartbeat_policy(answer)
                     time.sleep(max(0, deadline - time.monotonic()))
                     continue
                 if not moved or error.code != 403:
                     raise
                 payload["computer"] = target
-                answer = de_common.send_json(url, payload, "proxy", HEARTBEAT_INTERVAL, identity=target)
+                answer = client.send(url, payload, HEARTBEAT_INTERVAL, identity=target)
             if answer.get("remove_agent") is True and answer.get("computer") == COMPUTER:
                 SCREEN_LOCK.close()
                 subprocess.run([
