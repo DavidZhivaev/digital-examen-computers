@@ -62,19 +62,21 @@ class FreezeTests(unittest.TestCase):
     def test_frozen_heartbeat_uses_the_same_identity_and_can_request_removal(self):
         import ast, socket, subprocess, time, urllib.error
 
-        heartbeat = next(node for node in ast.parse((ROOT / "bin/de-agent").read_text()).body
-                         if isinstance(node, ast.FunctionDef) and node.name == "heartbeat_loop")
+        heartbeat = [node for node in ast.parse((ROOT / "bin/de-agent").read_text()).body
+                     if isinstance(node, ast.FunctionDef) and node.name in ("heartbeat_loop", "run_heartbeat")]
         common = Mock()
         common.read_file.return_value = ""
-        common.send_json.return_value = {"remove_agent": True, "computer": "5k-100-1"}
+        client = common.HeartbeatClient.return_value
+        client.send.return_value = {"remove_agent": True, "computer": "5k-100-1"}
         run = Mock()
         namespace = dict(API="https://example.invalid", COMPUTER="5k-100-1", HEARTBEAT_INTERVAL=6,
                          HEARTBEAT_WAKE=Mock(), SCREEN_LOCK=Mock(),
                          socket=socket, urllib=urllib, de_freeze=SimpleNamespace(frozen=lambda: True),
                          de_common=common, time=time, subprocess=SimpleNamespace(run=run))
-        exec(compile(ast.Module(body=[heartbeat], type_ignores=[]), "de-agent", "exec"), namespace)
+        exec(compile(ast.Module(body=heartbeat, type_ignores=[]), "de-agent", "exec"), namespace)
         namespace["heartbeat_loop"](frozen_only=True)
-        self.assertEqual(common.send_json.call_args.args[1],
+        client.close.assert_called_once_with()
+        self.assertEqual(client.send.call_args.args[1],
                          {"computer": "5k-100-1", "online": True, "boot": None, "command_jobs": False})
         common.hostname_place.assert_not_called()
         common.current_user.assert_not_called()

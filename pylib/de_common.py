@@ -1,10 +1,12 @@
 import glob
 import grp
+import http.client
 import json
 import os
 import pwd
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import tempfile
@@ -124,11 +126,88 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def send_json(url, payload, kind="proxy", seconds=20, identity=None, direct=False):
+class HeartbeatRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if getattr(req, "heartbeat_no_redirect", False):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class HeartbeatHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self):
+        super().__init__()
+        self.context = ssl.create_default_context()
+        self.connection = None
+        self.route = None
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def https_open(self, request):
+        if not request.host:
+            raise urllib.error.URLError("no host given")
+
+        headers = dict(request.header_items())
+        tunnel = request._tunnel_host
+        proxy_auth = headers.pop("Proxy-authorization", None) if tunnel else None
+        route = (request.host, request.timeout, tunnel, proxy_auth)
+        if self.connection is None or self.route != route:
+            self.close()
+            self.connection = http.client.HTTPSConnection(request.host, timeout=request.timeout,
+                                                          context=self.context)
+            if tunnel:
+                tunnel_headers = {"Proxy-Authorization": proxy_auth} if proxy_auth else {}
+                self.connection.set_tunnel(tunnel, headers=tunnel_headers)
+            self.route = route
+        try:
+            self.connection.request(request.get_method(), request.selector, request.data, headers)
+            response = self.connection.getresponse()
+        except (OSError, http.client.HTTPException) as error:
+            self.close()
+            raise urllib.error.URLError(error) from error
+        response.url = request.full_url
+        response.msg = response.reason
+        return response
+
+
+class HeartbeatClient:
+    def __init__(self):
+        self.https = HeartbeatHTTPSHandler()
+        self.opener = urllib.request.build_opener(self.https, HeartbeatRedirectHandler())
+
+    def close(self):
+        self.https.close()
+
+    def send(self, url, payload, seconds, identity=None, direct=False):
+        request = json_request(url, payload, "proxy", identity)
+        request.heartbeat_no_redirect = direct
+        try:
+            with self.opener.open(request, timeout=seconds) as answer:
+                return json.loads(answer.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            error.close()
+            self.close()
+            raise
+        except http.client.HTTPException as error:
+            self.close()
+            raise urllib.error.URLError(error) from error
+        except OSError:
+            self.close()
+            raise
+
+
+def json_request(url, payload, kind, identity):
     request = urllib.request.Request(url, data=json.dumps(payload).encode())
     request.add_header("Content-Type", "application/json")
     request.add_header("X-De-Computer", identity or computer())
     request.add_header("X-De-Secret", secret(kind))
+    return request
+
+
+def send_json(url, payload, kind="proxy", seconds=20, identity=None, direct=False):
+    request = json_request(url, payload, kind, identity)
     opener = urllib.request.build_opener(NoRedirect()).open if direct else urllib.request.urlopen
     with opener(request, timeout=seconds) as answer:
         return json.loads(answer.read().decode("utf-8"))
