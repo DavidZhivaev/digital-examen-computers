@@ -60,7 +60,7 @@ class FreezeTests(unittest.TestCase):
                               (ROOT / "systemd" / unit).read_text())
 
     def test_frozen_heartbeat_uses_the_same_identity_and_can_request_removal(self):
-        import ast, socket, subprocess, time, urllib.error
+        import ast, secrets, socket, subprocess, time, urllib.error
 
         heartbeat = [node for node in ast.parse((ROOT / "bin/de-agent").read_text()).body
                      if isinstance(node, ast.FunctionDef) and node.name in ("heartbeat_loop", "run_heartbeat")]
@@ -71,7 +71,7 @@ class FreezeTests(unittest.TestCase):
         run = Mock()
         namespace = dict(API="https://example.invalid", COMPUTER="5k-100-1", HEARTBEAT_INTERVAL=6,
                          HEARTBEAT_WAKE=Mock(), SCREEN_LOCK=Mock(),
-                         socket=socket, urllib=urllib, de_freeze=SimpleNamespace(frozen=lambda: True),
+                         socket=socket, urllib=urllib, secrets=secrets, de_freeze=SimpleNamespace(frozen=lambda: True),
                          de_common=common, time=time, subprocess=SimpleNamespace(run=run))
         exec(compile(ast.Module(body=heartbeat, type_ignores=[]), "de-agent", "exec"), namespace)
         namespace["heartbeat_loop"](frozen_only=True)

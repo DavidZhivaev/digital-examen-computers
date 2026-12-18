@@ -10,15 +10,6 @@ from PIL import Image
 import frames
 
 
-def rate_for(pictures):
-    if len(pictures) < 2:
-        return 1.0
-    seconds = pictures[-1][1]["time"] - pictures[0][1]["time"]
-    if seconds <= 0:
-        return 0.5
-    return (len(pictures) - 1) / seconds
-
-
 def render(canvas, path, frame):
     for piece, filename in zip(frame["pieces"], frame["files"]):
         with Image.open(os.path.join(path, filename)) as source:
@@ -54,19 +45,34 @@ def encode(target, size, rate, pictures):
         return encoder.wait()
 
 
-def record_pictures(pictures, size):
-    canvas = Image.new("RGB", size, "white")
-    for path, frame in pictures:
-        canvas = render(canvas, path, frame)
+def record_pictures(pictures, size, start, end, step):
+    canvas = Image.new("RGB", size, "black")
+    index = 0
+    for second in range(start, end + step, step):
+        while index < len(pictures) and pictures[index][1]["time"] <= second:
+            path, frame = pictures[index]
+            canvas = render(canvas, path, frame)
+            index += 1
         yield canvas
 
 
 def build(folder, target):
     pictures = frames.read_frames(folder)
     if not pictures:
-        return 1
+        return 4
     size = tuple(pictures[0][1]["size"])
-    return encode(target, size, rate_for(pictures), record_pictures(pictures, size))
+    start = int(pictures[0][1]["time"])
+    end = max(int(frame["time"]) for _, frame in pictures)
+    step = 2
+    try:
+        with open(os.path.join(folder, "record.json")) as source:
+            record = json.load(source)
+        start = min(start, int(record.get("started", start)))
+        end = max(end, int(record.get("last", end)))
+        step = max(1, int(record.get("step", step)))
+    except (OSError, ValueError, TypeError):
+        pass
+    return encode(target, size, 1 / step, record_pictures(pictures, size, start, end, step))
 
 
 def lesson_frames(root, computer, start, end):

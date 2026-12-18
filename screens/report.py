@@ -82,11 +82,17 @@ def send_record(computer, record):
         "height": int(record.get("height", 576)),
     }
 
-    try:
-        result = post("/api/computers/device/record", payload)
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
-    return bool(result.get("ok"))
+    for attempt in range(3):
+        try:
+            result = post("/api/computers/device/record", payload)
+            return bool(result.get("ok"))
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 503) or attempt == 2:
+                return False
+            time.sleep(1 + attempt)
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+    return False
 
 def send_seen():
     """Кто сейчас шлёт кадры - тот и включён."""

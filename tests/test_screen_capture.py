@@ -1,6 +1,7 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import os
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -20,6 +21,9 @@ class ScreenCaptureTests(unittest.TestCase):
             calls = []
 
             def capture(command, _timeout, env):
+                if command[-1] == "-j":
+                    return 0, json.dumps({"outputs": [{"connected": True, "enabled": True, "priority": 1,
+                                                       "pos": {"x": 0, "y": 0}, "size": {"width": 16, "height": 16}}]})
                 target = Path(command[-1])
                 self.assertFalse(target.exists())
                 self.assertIn(caps, Path(env["XDG_CACHE_HOME"]).parents)
@@ -37,7 +41,8 @@ class ScreenCaptureTests(unittest.TestCase):
             screen = module_from_spec(spec)
             entry = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
 
-            with patch.dict(sys.modules, {"de_common": common}), patch("pwd.getpwnam", return_value=entry):
+            with patch.dict(sys.modules, {"de_common": common}), patch("pwd.getpwnam", return_value=entry), \
+                    patch("shutil.which", return_value="/usr/bin/kscreen-doctor"):
                 spec.loader.exec_module(screen)
                 first = screen.grab_wayland("test", "login")
                 self.assertEqual(first.getpixel((0, 0)), (255, 0, 0))

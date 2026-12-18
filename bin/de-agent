@@ -348,7 +348,7 @@ def run_heartbeat(client, frozen_only):
     last_conflict = ""
     while True:
         HEARTBEAT_WAKE.clear()
-        deadline = time.monotonic() + HEARTBEAT_INTERVAL
+        deadline = time.monotonic() + HEARTBEAT_INTERVAL + secrets.randbelow(1000) / 1000
         hostname = socket.gethostname()
         frozen = de_freeze.frozen()
         place = None if frozen else de_common.hostname_place(hostname)
@@ -426,6 +426,8 @@ def run_heartbeat(client, frozen_only):
                 )
                 return
         except urllib.error.HTTPError as error:
+            if error.code in (429, 503):
+                deadline = max(deadline, time.monotonic() + 2 + secrets.randbelow(2000) / 1000)
             if error.code in (403, 404):
                 if de_common.read_file(de_common.SCREEN_ENABLED_FILE) != "0":
                     de_common.write_file(de_common.SCREEN_ENABLED_FILE, "0")

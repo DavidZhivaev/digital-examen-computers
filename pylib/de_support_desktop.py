@@ -17,6 +17,8 @@ from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+import de_display
+
 PORTAL = "org.freedesktop.portal.Desktop"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
 SCREEN = "org.freedesktop.portal.ScreenCast"
@@ -115,6 +117,19 @@ class PortalInput:
             self.width, self.height = properties.get("logical_size", properties.get("size", (0, 0)))
             if min(self.width, self.height) <= 0:
                 raise OSError("Missing monitor geometry")
+            screens = QtGui.QGuiApplication.screens()
+            primary = QtGui.QGuiApplication.primaryScreen()
+            if len(screens) > 1 and primary is not None:
+                geometry = primary.geometry()
+                position = properties.get("position")
+                if position is not None:
+                    correct = tuple(position) == (geometry.x(), geometry.y())
+                else:
+                    dimensions = (geometry.width(), geometry.height())
+                    correct = (tuple((self.width, self.height)) == dimensions
+                               and sum((item.geometry().width(), item.geometry().height()) == dimensions for item in screens) == 1)
+                if not correct:
+                    raise PortalDenied()
             self.fd = self.screen.OpenPipeWireRemote(self.session, EMPTY_OPTIONS, timeout=5).take()
         except BaseException:
             self.close()
@@ -232,8 +247,11 @@ class X11Input:
         ):
             getattr(self.xtest, name).argtypes = [display_t] + args + [ctypes.c_ulong]
         self.screen = self.xlib.XDefaultScreen(self.display)
-        self.width = self.xlib.XDisplayWidth(self.display, self.screen)
-        self.height = self.xlib.XDisplayHeight(self.display, self.screen)
+        geometry = de_display.primary_x11()
+        if geometry is None:
+            self.close()
+            raise OSError("Primary monitor unavailable")
+        self.x, self.y, self.width, self.height = geometry
 
     def capture(self, h264=False):
         width, height = screen_size(self.width, self.height)
@@ -245,12 +263,12 @@ class X11Input:
         ] if h264 else ["-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg", "-boundary_tag", "de-help"]
         return subprocess.Popen([
             "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", str(FRAME_RATE),
-            "-video_size", "{}x{}".format(self.width, self.height), "-i", os.environ["DISPLAY"],
+            "-video_size", "{}x{}".format(self.width, self.height), "-i", f"{os.environ['DISPLAY']}+{self.x},{self.y}",
             "-an", "-vf", f"scale={width}:{height}", "-threads", "2", *encoder, "pipe:1",
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def move(self, x, y):
-        self.xtest.XTestFakeMotionEvent(self.display, self.screen, int(x), int(y), 0)
+        self.xtest.XTestFakeMotionEvent(self.display, self.screen, self.x + int(x), self.y + int(y), 0)
 
     def key(self, code, down):
         self.xtest.XTestFakeKeyEvent(self.display, code + 8, down, 0)
