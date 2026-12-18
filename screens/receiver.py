@@ -416,8 +416,14 @@ class Handler(BaseHTTPRequestHandler):
             payload["time"] = int(time.time())
             uptime = payload.get("uptime")
             with LOCK:
-                previous_uptime = STATS.get(computer, {}).get("uptime")
+                previous = STATS.get(computer, {})
+                previous_uptime = previous.get("uptime")
                 STATS[computer] = payload
+            stale = payload.get("archive_stale")
+            if type(stale) is int and stale in (0, 1) and stale != previous.get("archive_stale") and (stale or previous.get("archive_stale")):
+                ages = {key: payload[key] for key in ("archive_capture_age", "archive_upload_age")
+                        if type(payload.get(key)) is int and payload[key] >= 0}
+                print(json.dumps({"event": "screen_archive_health", "computer": computer, "stale": stale, **ages}), flush=True)
             if type(uptime) is int and type(previous_uptime) is int and uptime + 2 < previous_uptime:
                 support.computer_restarted(computer, reported_at)
             self.reply(200, {"ok": True})

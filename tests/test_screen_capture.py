@@ -13,6 +13,66 @@ from PIL import Image
 
 
 class ScreenCaptureTests(unittest.TestCase):
+    def test_static_archive_keeps_elapsed_time(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = SimpleNamespace(RUN_DIR=work, STATE_DIR=work, setting=lambda _key, default="": default,
+                                     computer=lambda: "test")
+            script = Path(__file__).resolve().parents[1] / "bin" / "de-screen"
+            spec = spec_from_loader("screen_archive_test", SourceFileLoader("screen_archive_test", str(script)))
+            screen = module_from_spec(spec)
+            with patch.dict(sys.modules, {"de_common": common}):
+                spec.loader.exec_module(screen)
+            screen.LIVE_SIZE = screen.STORE_SIZE = (64, 64)
+            stamps = iter(range(1000, 1061, 2))
+            now = [1000]
+            saved = []
+            picture = Image.new("RGB", (64, 64), "red")
+            worker = screen.Senders()
+
+            class CaptureFeed:
+                def __enter__(self): return self
+                def __exit__(self, *_): return False
+                def wait_for(self, _predicate):
+                    now[0] = next(stamps)
+                    worker.archive_picture = (("session/test", 1000), "test", picture, 1000)
+
+            def remember(body, _frame):
+                saved.append(json.loads(body.split(b"\n", 1)[0]))
+                return True, True
+
+            worker.archive_capture_ready = CaptureFeed()
+            with patch.object(screen, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])), \
+                    patch.object(screen, "screen_enabled", return_value=True), \
+                    patch.object(screen, "remember", side_effect=remember), \
+                    patch.object(screen.de_archive_health, "mark_capture"):
+                with self.assertRaises(StopIteration):
+                    worker.build_archive()
+            self.assertEqual([record["time"] for record in saved], list(range(1000, 1061, 10)))
+            self.assertTrue(saved[0]["keyframe"])
+            self.assertTrue(all(not record["pieces"] for record in saved[1:]))
+
+    def test_durable_queue_tracks_bytes_and_drops_only_at_capacity(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = SimpleNamespace(RUN_DIR=work, STATE_DIR=work, setting=lambda _key, default="": default,
+                                     computer=lambda: "test")
+            script = Path(__file__).resolve().parents[1] / "bin" / "de-screen"
+            spec = spec_from_loader("screen_queue_test", SourceFileLoader("screen_queue_test", str(script)))
+            screen = module_from_spec(spec)
+            with patch.dict(sys.modules, {"de_common": common}):
+                spec.loader.exec_module(screen)
+            screen.QUEUE_LIMIT = 100
+            screen.QUEUE_MIN_FREE = 0
+            with patch.object(screen, "log"), patch.object(screen.de_archive_health, "mark_upload"):
+                self.assertEqual(screen.remember(b"a" * 60, 1), (True, True))
+                self.assertEqual(screen.remember(b"b" * 60, 2), (True, False))
+                files = screen.queue_files()
+                self.assertEqual(len(files), 1)
+                self.assertEqual(Path(files[0]).read_bytes(), b"b" * 60)
+                self.assertEqual(screen.QUEUE_BYTES, 60)
+                screen.acknowledge_frame(files[0])
+                self.assertEqual(screen.QUEUE_BYTES, 0)
+                self.assertEqual(screen.queue_files(), [])
+
     def test_wayland_reuses_cache_without_reusing_stale_screenshots(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

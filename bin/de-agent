@@ -17,6 +17,7 @@ import urllib.request
 sys.path.insert(0, "/usr/local/lib/digital-examen")
 
 import de_common
+import de_archive_health
 import de_freeze
 import de_terminal
 import de_support
@@ -230,6 +231,7 @@ def stats_loop():
     previous_identity = None
     session_has_sudo = None
     privilege_checked_at = time.monotonic()
+    archive_watchdog = de_archive_health.ArchiveWatchdog()
 
     while True:
         time.sleep(STATS_INTERVAL)
@@ -290,11 +292,17 @@ def stats_loop():
             continue
 
         uptime = first_number("/proc/uptime")
+        archive_health = archive_watchdog.check(
+            session.get("Id") if de_lesson_activity.active else None,
+            de_common.read_file(de_common.SCREEN_ENABLED_FILE) != "0"
+            and not os.path.exists(os.path.join(de_common.RUN_DIR, "screen-off")),
+        )
         try:
             de_common.send_json(URL.rstrip("/") + "/stats", {
                 "computer": COMPUTER,
                 **installed_release(),
-            **update_health(),
+                **update_health(),
+                **archive_health,
                 "disk_free": free_disk,
                 "disk_total": total_disk,
                 "memory_free": free_memory,
@@ -308,6 +316,7 @@ def stats_loop():
                 "support_available": session_has_sudo is False and de_support.available(session),
                 "tabs": de_tabs.list_tabs(),
             }, "screen", 10)
+            archive_watchdog.confirmed_server()
         except (OSError, ValueError):
             pass
 
