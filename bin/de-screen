@@ -23,6 +23,7 @@ sys.path.insert(0, "/usr/local/lib/digital-examen")
 
 import de_common
 import de_display
+import de_archive_health
 
 URL = de_common.setting("DE_SCREEN_URL")
 COMPUTER = de_common.computer()
@@ -44,9 +45,11 @@ CAPTURE_DIR = os.path.join(WORK_DIR, "captures")
 SESSION_FILE = os.path.join(WORK_DIR, "archive-session.json")
 MODE_FILE = os.path.join(de_common.RUN_DIR, "screen-mode")
 QUEUE_DIR = os.path.join(de_common.STATE_DIR, "screen-queue")
-QUEUE_LIMIT = 20 * 1024 * 1024
+QUEUE_LIMIT = 256 * 1024 * 1024
 QUEUE_MIN_FREE = 512 * 1024 * 1024
 WAYLAND_SHOT = "/usr/bin/spectacle"
+QUEUE_LOCK = threading.Lock()
+QUEUE_BYTES = None
 
 
 def log(message):
@@ -415,32 +418,77 @@ def queue_files():
 
 def drop_oldest(files, needed):
     freed = 0
+    count = 0
     for path in files:
         if freed >= needed:
             break
         try:
-            freed += os.path.getsize(path)
+            size = os.path.getsize(path)
             os.remove(path)
+            freed += size
+            count += 1
         except OSError:
             continue
+    if count:
+        log("очередь архива переполнена, удалено %d кадров (%d байт)" % (count, freed))
+    return freed
+
+
+def queue_size(files):
+    total = 0
+    for path in files:
+        try:
+            total += os.path.getsize(path)
+        except FileNotFoundError:
+            continue
+    return total
 
 
 def remember(body, frame_no):
-    try:
-        os.makedirs(QUEUE_DIR, mode=0o700, exist_ok=True)
-        files = queue_files()
-        size = sum(os.path.getsize(path) for path in files if os.path.exists(path))
-        free = shutil.disk_usage(QUEUE_DIR).free
-        needed = max(size + len(body) - QUEUE_LIMIT, QUEUE_MIN_FREE + len(body) - free)
-        if needed > 0:
-            drop_oldest(files, needed)
-        path = os.path.join(QUEUE_DIR, "%013d.frame" % frame_no)
-        with open(path + ".new", "wb") as output:
-            output.write(body)
-        os.replace(path + ".new", path)
-        return needed <= 0
-    except OSError:
-        return False
+    global QUEUE_BYTES
+    with QUEUE_LOCK:
+        try:
+            os.makedirs(QUEUE_DIR, mode=0o700, exist_ok=True)
+            if QUEUE_BYTES is None:
+                QUEUE_BYTES = queue_size(queue_files())
+            free = shutil.disk_usage(QUEUE_DIR).free
+            needed = max(QUEUE_BYTES + len(body) - QUEUE_LIMIT, QUEUE_MIN_FREE + len(body) - free)
+            if needed > 0:
+                drop_oldest(queue_files(), needed)
+                QUEUE_BYTES = queue_size(queue_files())
+                if shutil.disk_usage(QUEUE_DIR).free - len(body) < QUEUE_MIN_FREE:
+                    return False, False
+                if QUEUE_BYTES + len(body) > QUEUE_LIMIT:
+                    return False, False
+            path = os.path.join(QUEUE_DIR, "%013d.frame" % frame_no)
+            with open(path + ".new", "wb") as output:
+                output.write(body)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(path + ".new", path)
+            QUEUE_BYTES += len(body)
+            descriptor = os.open(QUEUE_DIR, os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            return True, needed <= 0
+        except OSError:
+            QUEUE_BYTES = None
+            return False, False
+
+
+def acknowledge_frame(path):
+    global QUEUE_BYTES
+    with QUEUE_LOCK:
+        try:
+            size = os.path.getsize(path)
+            os.unlink(path)
+            if QUEUE_BYTES is not None:
+                QUEUE_BYTES = max(0, QUEUE_BYTES - size)
+        except FileNotFoundError:
+            pass
+    de_archive_health.mark_upload()
 
 
 def screen_enabled():
@@ -557,8 +605,13 @@ class Senders:
             if pixels == previous_pixels and storage.since_key < KEY_EVERY and now - last_written < 10:
                 continue
             current, keyframe, pieces = storage.build(picture, pixels)
-            kept = remember(storage.body(login, keyframe, pieces, session_start), storage.frame_no)
+            written, kept = remember(storage.body(login, keyframe, pieces, session_start), storage.frame_no)
             storage.frame_no += 1
+            if written:
+                try:
+                    de_archive_health.mark_capture(key[0].split("/", 1)[0])
+                except OSError:
+                    pass
             if kept:
                 storage.previous = current
                 storage.since_key = 0 if keyframe else storage.since_key + 1
@@ -595,7 +648,9 @@ class Senders:
                     sent_before = connection.sent_bytes
                     answer = self.post(connection, body)
                     if answer.get("need_full"):
-                        self.post(connection, body)
+                        answer = self.post(connection, body)
+                    if not answer.get("ok") or answer.get("need_full"):
+                        raise OSError("приёмник не подтвердил запись")
                     if MEASURE_TRAFFIC:
                         log("screen_transfer kind=store baseline=%d sent=%d" %
                             (len(body), connection.sent_bytes - sent_before))
@@ -603,9 +658,10 @@ class Senders:
                     time.sleep(2)
                     break
                 try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
+                    acknowledge_frame(path)
+                except OSError:
+                    time.sleep(2)
+                    break
 
 
 def main():
