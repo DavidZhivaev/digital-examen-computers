@@ -31,23 +31,12 @@ def post(path, payload):
     return json.loads(answer.read().decode("utf-8"))
 
 
-def folder_size(path):
-    total = 0
-    for root, _, names in os.walk(path):
-        for name in names:
-            try:
-                total += os.path.getsize(os.path.join(root, name))
-            except OSError:
-                pass
-    return total
-
-
 def walk_records():
     if not os.path.isdir(DATA_DIR):
         return
 
     usage = {}
-    for day in sorted(os.listdir(DATA_DIR)):
+    for day in sorted(os.listdir(DATA_DIR), reverse=True):
         base = os.path.join(DATA_DIR, day)
         if not os.path.isdir(base) or len(day) != 10:
             continue
@@ -55,11 +44,18 @@ def walk_records():
             room = os.path.join(base, computer)
             if not os.path.isdir(room):
                 continue
-            usage[computer] = usage.get(computer, 0) + folder_size(room)
             for login in sorted(os.listdir(room)):
-                folder = os.path.join(room, login)
-                if os.path.isdir(folder):
-                    yield computer, folder
+                path = os.path.join(room, login, "record.json")
+                try:
+                    with open(path) as source:
+                        record = json.load(source)
+                    size = int(record.get("bytes", 0))
+                except (OSError, ValueError, TypeError):
+                    continue
+                if record.get("computer") != computer:
+                    continue
+                usage[computer] = usage.get(computer, 0) + size
+                yield computer, record
     for computer, total in usage.items():
         send_usage(computer, total)
 
@@ -74,15 +70,7 @@ def send_usage(computer, total):
         pass
 
 
-def send_record(computer, folder):
-    path = os.path.join(folder, "record.json")
-    if not os.path.exists(path):
-        return
-    try:
-        record = json.loads(open(path).read())
-    except (OSError, ValueError):
-        return
-
+def send_record(computer, record):
     payload = {
         "computer": computer,
         "login": record.get("login", ""),
@@ -95,9 +83,10 @@ def send_record(computer, folder):
     }
 
     try:
-        post("/api/computers/device/record", payload)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
-        return
+        result = post("/api/computers/device/record", payload)
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    return bool(result.get("ok"))
 
 def send_seen():
     """Кто сейчас шлёт кадры - тот и включён."""
@@ -127,8 +116,16 @@ def main():
         return 0
 
     send_seen()
-    for computer, folder in walk_records():
-        send_record(computer, folder)
+    sent = failed = 0
+    for computer, record in walk_records():
+        try:
+            if send_record(computer, record):
+                sent += 1
+            else:
+                failed += 1
+        except (ValueError, TypeError):
+            failed += 1
+    print("archive report: sent=%d failed=%d" % (sent, failed), flush=True)
     return 0
 
 
