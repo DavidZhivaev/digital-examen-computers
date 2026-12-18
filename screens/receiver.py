@@ -591,16 +591,28 @@ class Handler(BaseHTTPRequestHandler):
                 if not computer:
                     continue
                 queue_command(computer, {"name": "exec", "text": "poweroff" if name == "shutdown" else "reboot"})
+                with LIVE_LOCK:
+                    for suffix in (".webp", ".seen"):
+                        try:
+                            os.unlink(os.path.join(LIVE_DIR, computer + suffix))
+                        except OSError:
+                            pass
                 sent.append(computer)
             self.reply(200, {"ok": True, "sent": sent})
             return
 
         if parts[0] == "shot" and len(parts) == 2:
             path = os.path.join(LIVE_DIR, safe_name(parts[1]) + ".webp")
-            if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 12:
+            try:
+                with open(path, "rb") as source:
+                    if time.time() - os.fstat(source.fileno()).st_mtime > 12:
+                        self.reply(404, {"error": "no fresh shot"})
+                        return
+                    blob = source.read()
+            except OSError:
                 self.reply(404, {"error": "no fresh shot"})
                 return
-            self.send_blob(open(path, "rb").read(), "image/webp")
+            self.send_blob(blob, "image/webp")
             return
 
         if parts[0] == "stats" and len(parts) == 2:
@@ -658,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory(prefix="de-record-") as work:
             target = os.path.join(work, "video.webm")
             try:
-                code = subprocess.call([PYTHON, GLUE, *inputs, target], timeout=220)
+                code = subprocess.call([PYTHON, GLUE, *inputs, target], timeout=270)
             except subprocess.TimeoutExpired:
                 self.reply(504, {"error": "превышено время подготовки записи"})
                 return
