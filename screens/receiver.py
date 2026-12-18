@@ -5,7 +5,6 @@ import zlib
 import fcntl
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -674,7 +673,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "video/webm")
                 self.send_header("Content-Length", str(os.fstat(video.fileno()).st_size))
                 self.end_headers()
-                shutil.copyfileobj(video, self.wfile, length=256 * 1024)
+                self.wfile.flush()
+                self.connection.sendfile(video)
 
 
 def find_record(computer, record_id, query):
