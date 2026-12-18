@@ -7,16 +7,16 @@ import subprocess
 
 def read_frames(folder):
     frames = []
-    for name in sorted(os.listdir(folder)):
-        path = os.path.join(folder, name)
-        meta_path = os.path.join(path, "meta.json")
-        if not os.path.isdir(path) or not os.path.exists(meta_path):
-            continue
-        try:
-            meta = json.loads(open(meta_path).read())
-        except ValueError:
-            continue
-        frames.append((path, meta))
+    with os.scandir(folder) as entries:
+        for entry in sorted(entries, key=lambda item: item.name):
+            if not entry.is_dir():
+                continue
+            try:
+                with open(os.path.join(entry.path, "meta.json")) as source:
+                    meta = json.load(source)
+            except (FileNotFoundError, NotADirectoryError, ValueError):
+                continue
+            frames.append((entry.path, meta))
     frames.sort(key=lambda item: item[1].get("frame", 0))
     return frames
 
