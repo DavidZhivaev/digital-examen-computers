@@ -214,12 +214,8 @@ def send_json(url, payload, kind="proxy", seconds=20, identity=None, direct=Fals
 
 
 def loginctl():
-    # Some managed images contain a non-executable /usr/bin/loginctl stub.
-    found = shutil.which("loginctl")
-    if found:
-        return found
-    for path in ("/usr/bin/loginctl", "/bin/loginctl"):
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+    for path in (shutil.which("loginctl"), "/usr/bin/loginctl", "/bin/loginctl"):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return "loginctl"
 

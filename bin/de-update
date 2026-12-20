@@ -99,6 +99,22 @@ def head():
     return out if code == 0 else ""
 
 
+def tree(revision):
+    if not revision:
+        return ""
+    code, out = run(["git", "rev-parse", revision + "^{tree}"])
+    return out if code == 0 else ""
+
+
+def history_continues():
+    code, _ = run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])
+    if code == 0:
+        return True
+    current = tree("HEAD")
+    code, trees = run(["git", "log", "--format=%T", "FETCH_HEAD"])
+    return bool(current) and code == 0 and current in trees.splitlines()
+
+
 def installation_exists():
     try:
         with open("/var/lib/digital-examen/installed-files") as manifest:
@@ -161,10 +177,12 @@ def main():
         log("fetch не прошёл: " + out[:200])
         return 1
 
-    code, out = run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])
-    if code != 0:
+    if not history_continues():
         log("полученная ветка не продолжает установленную версию")
         return 1
+
+    previous_tree = tree(before)
+    next_tree = tree("FETCH_HEAD")
 
     code, out = run(["git", "reset", "--hard", "--quiet", "FETCH_HEAD"])
     if code != 0:
@@ -174,6 +192,12 @@ def main():
     after = head()
     if not after:
         return 1
+    if after != before and previous_tree and previous_tree == next_tree and installation_exists():
+        with open(applied_file + ".new", "w") as output:
+            output.write(after + "\n")
+        os.replace(applied_file + ".new", applied_file)
+        log("история обновлена без переустановки")
+        return 0
     if after == before and installation_exists():
         return migrate()
 
