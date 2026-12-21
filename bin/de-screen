@@ -24,6 +24,7 @@ sys.path.insert(0, "/usr/local/lib/digital-examen")
 import de_common
 import de_display
 import de_archive_health
+import de_visible_screen
 
 URL = de_common.setting("DE_SCREEN_URL")
 COMPUTER = de_common.computer()
@@ -240,6 +241,9 @@ except (OSError, AttributeError):
 
 
 def capture_session_is_current(session):
+    current = de_visible_screen.is_current(session)
+    if current is not None:
+        return current
     if seat_active is not None and session.get("Seat") == "seat0":
         active_id = ctypes.c_void_p()
         if seat_active(b"seat0", ctypes.byref(active_id), None) >= 0 and active_id.value:
@@ -252,6 +256,8 @@ def capture_session_is_current(session):
 
 
 def grab(session):
+    if session.get("Type") == "console":
+        return de_visible_screen.framebuffer()
     login = session.get("Name", "")
     if session.get("Type") == "wayland" and session.get("Class") != "greeter":
         return grab_wayland(login, session.get("Id", ""))
@@ -353,14 +359,14 @@ class Stream:
                 pieces.append([(col, row, width), webp(picture.crop(box))])
         return current, keyframe, pieces
 
-    def body(self, login, keyframe, pieces, session_start=None):
+    def body(self, login, keyframe, pieces, session_start=None, captured_at=None):
         header = {
             "version": 4,
             "kind": self.kind,
             "computer": COMPUTER,
             "login": login,
             "frame": self.frame_no,
-            "time": int(time.time()),
+            "time": int(time.time()) if captured_at is None else captured_at,
             "size": [self.size[0], self.size[1]],
             "grid": [self.cols, self.rows],
             "tile": TILE,
@@ -574,7 +580,8 @@ class Senders:
 
     def publish_archive(self, key, login, picture, session_start):
         with self.archive_capture_ready:
-            self.archive_picture = (key, login, picture, session_start)
+            self.archive_capture_ready.wait_for(lambda: self.archive_picture is None)
+            self.archive_picture = (key, login, picture, session_start, int(time.time()))
             self.archive_capture_ready.notify()
 
     def build_archive(self):
@@ -585,8 +592,9 @@ class Senders:
         while True:
             with self.archive_capture_ready:
                 self.archive_capture_ready.wait_for(lambda: self.archive_picture is not None)
-                key, login, picture, session_start = self.archive_picture
+                key, login, picture, session_start, captured_at = self.archive_picture
                 self.archive_picture = None
+                self.archive_capture_ready.notify_all()
             if not screen_enabled():
                 last_key = None
                 continue
@@ -595,9 +603,8 @@ class Senders:
                 last_key = key
                 previous_pixels = None
                 last_written = last_full = 0.0
-            if picture.size != LIVE_SIZE:
-                picture = picture.resize(LIVE_SIZE, Image.BILINEAR)
-            picture = picture.resize(STORE_SIZE, Image.BILINEAR)
+            if picture.size != STORE_SIZE:
+                picture = picture.resize(STORE_SIZE, Image.BILINEAR)
             pixels = picture.tobytes()
             now = time.monotonic()
             if now - last_full >= STORE_INTERVAL * KEY_EVERY:
@@ -605,7 +612,7 @@ class Senders:
             if pixels == previous_pixels and storage.since_key < KEY_EVERY and now - last_written < 10:
                 continue
             current, keyframe, pieces = storage.build(picture, pixels)
-            written, kept = remember(storage.body(login, keyframe, pieces, session_start), storage.frame_no)
+            written, kept = remember(storage.body(login, keyframe, pieces, session_start, captured_at), storage.frame_no)
             storage.frame_no += 1
             if written:
                 try:
@@ -725,8 +732,8 @@ def main():
         if pending and not (live_due and len(pending) < 2) and not any(job.done() for _, _, job in pending):
             time.sleep(0.04)
             continue
-        session = de_common.screen_session()
-        if session is None or session.get("Class") == "greeter":
+        session = de_visible_screen.session()
+        if session is None:
             senders.clear_live()
             for _, _, job in pending:
                 job.cancel()
@@ -735,7 +742,7 @@ def main():
             time.sleep(1)
             continue
 
-        login = session.get("Name", "")
+        login = "_greeter" if session.get("Class") == "greeter" else session.get("Name", "")
 
         key = session.get("Id", "") + "/" + login
         if archived_key != key:

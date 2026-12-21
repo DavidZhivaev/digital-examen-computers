@@ -93,7 +93,7 @@ def require_local_admin():
 
 def control(action, **arguments):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(8)
+        client.settimeout(25)
         client.connect(str(STATE / "control.sock"))
         client.sendall(json.dumps({"action": action, **arguments}).encode() + b"\n")
         with client.makefile() as stream:
@@ -218,6 +218,7 @@ def main():
     descriptions = {
         "help": "Показать список команд. Для аргументов конкретной команды используй de <команда> --help.",
         "list": "Показать группы ограничений, назначенные этому компьютеру. Требуется вход оператора на сайт.",
+        "logs": "Показать диагностику и журналы агента после входа оператора на сайт.",
         "status": "Показать доступность компьютера, последний сигнал и состояние служб агента.",
         "update": "Запросить штатное обновление агента и получить ответ, не дожидаясь установки.",
         "traffic": "Замерить трафик удалённого управления за указанное время и вывести 10 средних.",
@@ -260,6 +261,9 @@ def main():
                 traffic_time(args.duration)
         except KeyboardInterrupt:
             sys.exit(130)
+        return
+    if args.action == "logs":
+        print(control("logs", token=login())["logs"], flush=True)
         return
     if args.action == "history":
         history()

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -32,9 +34,10 @@ class ScreenCaptureTests(unittest.TestCase):
             class CaptureFeed:
                 def __enter__(self): return self
                 def __exit__(self, *_): return False
+                def notify_all(self): pass
                 def wait_for(self, _predicate):
                     now[0] = next(stamps)
-                    worker.archive_picture = (("session/test", 1000), "test", picture, 1000)
+                    worker.archive_picture = (("session/test", 1000), "test", picture, 1000, now[0])
 
             def remember(body, _frame):
                 saved.append(json.loads(body.split(b"\n", 1)[0]))
@@ -50,6 +53,42 @@ class ScreenCaptureTests(unittest.TestCase):
             self.assertEqual([record["time"] for record in saved], list(range(1000, 1061, 10)))
             self.assertTrue(saved[0]["keyframe"])
             self.assertTrue(all(not record["pieces"] for record in saved[1:]))
+
+    def test_slow_encoder_preserves_every_accepted_capture(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = SimpleNamespace(RUN_DIR=work, STATE_DIR=work,
+                                     setting=lambda _key, default="": default, computer=lambda: "test")
+            script = Path(__file__).resolve().parents[1] / "bin/de-screen"
+            spec = spec_from_loader("screen_load_test", SourceFileLoader("screen_load_test", str(script)))
+            screen = module_from_spec(spec)
+            with patch.dict(sys.modules, {"de_common": common}):
+                spec.loader.exec_module(screen)
+            screen.STORE_SIZE = (64, 64)
+            worker = screen.Senders()
+            saved = []
+            def remember(body, number):
+                saved.append(number)
+                time.sleep(.002)
+                if len(saved) == 40:
+                    raise StopIteration()
+                return True, True
+            def encode():
+                try:
+                    worker.build_archive()
+                except StopIteration:
+                    pass
+            with patch.object(screen, "screen_enabled", return_value=True), \
+                    patch.object(screen, "remember", side_effect=remember), \
+                    patch.object(screen.de_archive_health, "mark_capture"):
+                thread = threading.Thread(target=encode, daemon=True)
+                thread.start()
+                for number in range(40):
+                    picture = Image.new("RGB", (64, 64), (number * 5, 0, 0))
+                    worker.publish_archive(('session/test', 1000), 'test', picture, 1000)
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(saved), 40)
+            self.assertEqual(saved, list(range(saved[0], saved[0] + 40)))
 
     def test_durable_queue_tracks_bytes_and_drops_only_at_capacity(self):
         with tempfile.TemporaryDirectory() as work:

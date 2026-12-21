@@ -18,6 +18,8 @@ sys.path.insert(0, "/usr/local/lib/digital-examen")
 
 import de_common
 import de_archive_health
+import de_visible_screen
+import de_integrity
 import de_freeze
 import de_terminal
 import de_support
@@ -286,14 +288,19 @@ def stats_loop():
         if identity != previous_identity or check_time - privilege_checked_at >= 60:
             session_has_sudo = de_common.session_has_sudo(login) if identity else None
             privilege_checked_at = check_time
+            try:
+                de_integrity.ensure_guard()
+            except OSError as error:
+                log("ошибка проверки целостности: " + str(error))
         previous_identity = identity
         de_tabs.activate(identity, None if admin else rules, [] if admin else url_groups, bool(groups) and not admin)
         if de_freeze.frozen():
             continue
 
         uptime = first_number("/proc/uptime")
+        visible = de_visible_screen.session()
         archive_health = archive_watchdog.check(
-            session.get("Id") if de_lesson_activity.active else None,
+            visible.get("Id") if visible else None,
             de_common.read_file(de_common.SCREEN_ENABLED_FILE) != "0"
             and not os.path.exists(os.path.join(de_common.RUN_DIR, "screen-off")),
         )

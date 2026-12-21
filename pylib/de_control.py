@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 import de_block_history
 import de_common
+import de_diagnostics
 import de_freeze
 import de_lesson_activity
 import de_support
@@ -54,7 +55,7 @@ class Control(socketserver.StreamRequestHandler):
                 else:
                     de_telegram.STATE.unlink(missing_ok=True)
                 result = {"mode": mode}
-            elif action == "lesson-login" or (action in ("block", "screen") and message.get("mode") in ("on", "off")):
+            elif action in ("lesson-login", "logs") or (action in ("block", "screen") and message.get("mode") in ("on", "off")):
                 host = de_common.setting("DE_API_URL").rstrip("/")
                 if urlsplit(host).scheme != "https":
                     raise ValueError("Вход оператора требует настроенный HTTPS-сайт")
@@ -64,9 +65,12 @@ class Control(socketserver.StreamRequestHandler):
                 with urlopen(request, timeout=5) as answer:
                     if json.load(answer).get("hostname") != hostname:
                         raise ValueError("Сайт не подтвердил этот компьютер")
-                de_lesson_activity.mark_privileged()
+                if action != "logs":
+                    de_lesson_activity.mark_privileged()
                 result = {"ok": True}
-                if action != "lesson-login":
+                if action == "logs":
+                    result = {"logs": de_diagnostics.collect()}
+                elif action != "lesson-login":
                     flag = RUN / (action + "-off")
                     if message["mode"] == "off":
                         flag.touch(mode=0o600)

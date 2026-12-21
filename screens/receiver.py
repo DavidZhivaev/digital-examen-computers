@@ -5,6 +5,7 @@ import zlib
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import space
+import durability
 import terminal
 import support
 
@@ -197,53 +199,85 @@ def apply_live(header, blob):
         return True
 
 
+def write_json(path, value):
+    with open(path + '.new', 'w') as output:
+        json.dump(value, output)
+        output.flush()
+    os.replace(path + '.new', path)
+
+
 def store_frame(header, blobs):
-    computer = safe_name(header.get("computer", ""))
-    login = header.get("login", "")
+    computer = safe_name(header.get('computer', ''))
     if not computer:
         return 0
-
-    stamp = header["time"]
-    session_start = header.get("session_start")
+    stamp = header['time']
+    session_start = header.get('session_start')
     is_session = type(session_start) is int and 0 < session_start <= stamp
     started = session_start if is_session else stamp
-    folder = login_dir(computer, login, started, session=is_session)
-    path = os.path.join(folder, "%010d" % header["frame"])
-    os.makedirs(path, exist_ok=True)
-
-    written = 0
-    names = []
-    for position, piece in enumerate(header["pieces"]):
-        if piece[0] < 0:
-            name = "full.webp"
-        else:
-            name = "r%d_%d_%d.webp" % (piece[0], piece[1], piece[2])
-        out = open(os.path.join(path, name), "wb")
-        out.write(blobs[position])
-        out.close()
-        written += len(blobs[position])
-        names.append(name)
-
-    meta = {
-        "computer": computer,
-        "login": login,
-        "frame": header["frame"],
-        "time": header["time"],
-        "size": header["size"],
-        "grid": header["grid"],
-        "tile": header["tile"],
-        "keyframe": header["keyframe"],
-        "pieces": [piece[:3] for piece in header["pieces"]],
-        "files": names,
-    }
-    out = open(os.path.join(path, "meta.json"), "w")
-    out.write(json.dumps(meta))
-    out.close()
-
-    with open(os.path.join(folder, ".record.lock"), "a") as lock:
+    folder = login_dir(computer, header.get('login', ''), started, session=is_session)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, '%010d' % header['frame'])
+    with open(os.path.join(folder, '.record.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        note_record(folder, header, started, written)
-    return written
+        if os.path.isfile(os.path.join(path, 'meta.json')):
+            rebuild_record(folder, header, started)
+            durability.commit(DATA_DIR)
+            return 0
+        temporary = tempfile.mkdtemp(prefix='.frame-', dir=folder)
+        try:
+            names = []
+            written = 0
+            for position, piece in enumerate(header['pieces']):
+                name = 'full.webp' if piece[0] < 0 else 'r%d_%d_%d.webp' % tuple(piece[:3])
+                with open(os.path.join(temporary, name), 'wb') as output:
+                    output.write(blobs[position])
+                    output.flush()
+                names.append(name)
+                written += len(blobs[position])
+            meta = {key: header[key] for key in ('frame', 'time', 'size', 'grid', 'tile', 'keyframe')}
+            meta.update(computer=computer, login=header.get('login', ''),
+                        pieces=[piece[:3] for piece in header['pieces']], files=names, bytes=written)
+            write_json(os.path.join(temporary, 'meta.json'), meta)
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            os.replace(temporary, path)
+            note_record(folder, header, started, written)
+            durability.commit(DATA_DIR)
+            return written
+        finally:
+            if os.path.exists(temporary):
+                shutil.rmtree(temporary)
+
+
+def rebuild_record(folder, header, started):
+    try:
+        with open(os.path.join(folder, 'record.json')) as source:
+            record = json.load(source)
+        if record.get('last_frame') == header['frame']:
+            return
+    except (OSError, ValueError):
+        pass
+    count = total = 0
+    last = started
+    for entry in os.scandir(folder):
+        if not entry.name.isdecimal() or not entry.is_dir():
+            continue
+        try:
+            with open(os.path.join(entry.path, 'meta.json')) as source:
+                meta = json.load(source)
+            size = meta.get('bytes')
+            if size is None:
+                size = sum(os.path.getsize(os.path.join(entry.path, name)) for name in meta['files'])
+        except (OSError, ValueError, KeyError):
+            continue
+        total += size
+        count += 1
+        last = max(last, meta['time'])
+    record = {'computer': safe_name(header['computer']), 'login': header.get('login', ''),
+              'started': started, 'last': last, 'frames': count, 'bytes': total,
+              'seconds': last - started, 'step': 2, 'width': header['size'][0],
+              'height': header['size'][1], 'last_frame': header['frame']}
+    write_json(os.path.join(folder, 'record.json'), record)
 
 
 def note_record(folder, header, started, written):
@@ -261,7 +295,8 @@ def note_record(folder, header, started, written):
     }
     if os.path.exists(path):
         try:
-            record.update(json.loads(open(path).read()))
+            with open(path) as source:
+                record.update(json.load(source))
         except ValueError:
             pass
 
@@ -270,9 +305,8 @@ def note_record(folder, header, started, written):
     record["bytes"] = int(record.get("bytes", 0)) + written
     record["seconds"] = max(0, record["last"] - record["started"])
 
-    with open(path + ".new", "w") as out:
-        json.dump(record, out)
-    os.replace(path + ".new", path)
+    record["last_frame"] = header["frame"]
+    write_json(path, record)
 
 
 def watch_space():
@@ -494,10 +528,27 @@ class Handler(BaseHTTPRequestHandler):
 
         offset = split + 1
         blobs = []
-        for piece in header.get("pieces", []):
-            size = int(piece[-1])
-            blobs.append(body[offset:offset + size])
-            offset += size
+        try:
+            pieces = header['pieces']
+            if not isinstance(pieces, list) or len(pieces) > 4096:
+                raise ValueError()
+            if any(type(header.get(key)) is not int or header[key] <= 0 for key in ('frame', 'time')):
+                raise ValueError()
+            if header.get('kind') not in ('live', 'store'):
+                raise ValueError()
+            for piece in pieces:
+                if not isinstance(piece, list) or len(piece) != 4 or any(type(item) is not int for item in piece):
+                    raise ValueError()
+                size = piece[-1]
+                if size < 0 or offset + size > len(body):
+                    raise ValueError()
+                blobs.append(body[offset:offset + size])
+                offset += size
+            if offset != len(body):
+                raise ValueError()
+        except (KeyError, ValueError, TypeError):
+            self.reply(400, {'error': 'bad frame payload'})
+            return
 
         note_seen(header.get("computer", ""))
         need_full = False

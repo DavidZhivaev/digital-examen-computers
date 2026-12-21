@@ -9,7 +9,7 @@ def read_frames(folder):
     frames = []
     with os.scandir(folder) as entries:
         for entry in sorted(entries, key=lambda item: item.name):
-            if not entry.is_dir():
+            if not entry.is_dir() or not entry.name.isdecimal():
                 continue
             try:
                 with open(os.path.join(entry.path, "meta.json")) as source:

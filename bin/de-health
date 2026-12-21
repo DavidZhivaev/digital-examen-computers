@@ -5,10 +5,11 @@ set -eu
 
 repo=/opt/digital-examen-computers
 repair=0
+events=""
 install -d -m 0755 /run/digital-examen
 exec 9>/run/digital-examen/update.lock
 flock -n 9 || exit 0
-trap 'PYTHONPATH=/usr/local/lib/digital-examen /usr/bin/python3 -m de_integrity || true' EXIT
+trap 'PYTHONPATH=/usr/local/lib/digital-examen /usr/bin/python3 -m de_integrity $events || true' EXIT
 
 for definition in "$repo"/systemd/de-*; do
     unit=${definition##*/}
@@ -36,12 +37,20 @@ if [ ! -x /opt/de-inspect/bin/mitmdump ]; then
     repair=1
 fi
 if [ "$repair" = 1 ]; then
+    events="$events de-agent.service"
     sh "$repo/setup.sh" --update
 fi
 
 for definition in "$repo"/systemd/de-*; do
     grep -qxF '[Install]' "$definition" || continue
     unit=${definition##*/}
-    systemctl is-enabled --quiet "$unit" || systemctl enable "$unit"
-    systemctl is-active --quiet "$unit" || systemctl start "$unit"
+    if ! systemctl is-enabled --quiet "$unit"; then
+        events="$events $unit"
+        systemctl unmask "$unit"
+        systemctl enable "$unit"
+    fi
+    if ! systemctl is-active --quiet "$unit"; then
+        events="$events $unit"
+        systemctl start "$unit"
+    fi
 done
