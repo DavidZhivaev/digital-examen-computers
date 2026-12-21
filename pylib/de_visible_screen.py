@@ -13,19 +13,37 @@ def active_vt():
     return value if re.fullmatch(r'tty[1-9][0-9]*', value) else ''
 
 
+def text_mode(vt):
+    try:
+        descriptor = os.open('/dev/' + vt, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            return struct.unpack('I', fcntl.ioctl(descriptor, 0x4B3B, bytes(4)))[0] == 0
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return None
+
+
 def session():
-    graphical = de_common.screen_session()
-    if graphical is not None:
-        return graphical
     vt = active_vt()
+    text = text_mode(vt) if vt else None
+    if text is not True:
+        graphical = de_common.screen_session()
+        if graphical is not None:
+            return graphical
     if not vt:
         return None
-    return {'Id': vt, 'Name': '_console', 'Type': 'console', 'Seat': 'seat0', 'VTNr': vt[3:]}
+    return {'Id': vt, 'Name': '_console', 'Type': 'console', 'Seat': 'seat0',
+            'VTNr': vt[3:], 'ConsoleText': text is True}
 
 
 def is_current(values):
     if values.get('Type') == 'console':
-        return active_vt() == values['Id'] and de_common.screen_session() is None
+        if active_vt() != values['Id']:
+            return False
+        if values.get('ConsoleText'):
+            return text_mode(values['Id']) is True
+        return de_common.screen_session() is None
     return None
 
 

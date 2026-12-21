@@ -20,6 +20,14 @@ class VisibleScreenTests(unittest.TestCase):
         with patch.object(visible, 'active_vt', return_value='tty2'):
             self.assertFalse(visible.is_current(session))
 
+    def test_text_console_uses_kernel_mode_without_logind_subprocesses(self):
+        with patch.object(visible, 'active_vt', return_value='tty4'), \
+                patch.object(visible, 'text_mode', return_value=True), \
+                patch.object(visible.de_common, 'screen_session') as logind:
+            session = visible.session()
+            self.assertTrue(visible.is_current(session))
+            logind.assert_not_called()
+
     def test_graphical_greeter_is_a_valid_capture_target(self):
         greeter = {'Id': 'c1', 'Type': 'x11', 'Class': 'greeter'}
         with patch.object(visible.de_common, 'screen_session', return_value=greeter):
