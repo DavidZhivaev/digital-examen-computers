@@ -55,6 +55,18 @@ def intervention(message, installed):
     return login, action, sorted(units)
 
 
+def authorize_removal():
+    payload = {'boot': 0, 'action': 'удаление подтверждено оператором сайта',
+               'units': ['de-agent.service', 'de-health.timer'], 'unrecovered': []}
+    answer = de_common.send_json(de_common.setting('DE_API_URL').rstrip('/') + '/api/computers/device/traffic', {
+        'computer': de_common.computer(), 'login': 'root',
+        'entries': [{'kind': 'alarm', 'at': int(time.time()),
+                     'value': TAG + json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}],
+    }, seconds=8)
+    if answer.get('ok') is not True:
+        raise ValueError('Не удалось зарегистрировать удаление агента')
+
+
 def ensure_guard():
     import de_freeze
     if de_freeze.frozen():

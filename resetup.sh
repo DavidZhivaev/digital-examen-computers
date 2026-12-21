@@ -19,6 +19,12 @@ case "${1:-}" in
     *) echo "Использование: sudo sh resetup.sh [--no-reboot | --remove]" >&2; exit 2 ;;
 esac
 
+if [ -n "$remove" ] && [ -s "$state/installed-revision" ]; then
+    [ -x /usr/local/bin/de ] || { echo "Восстановите агент для подтверждения удаления." >&2; exit 1; }
+    echo "Для удаления требуется учётная запись оператора сайта."
+    /usr/local/bin/de remove-authorize
+fi
+
 if ! findmnt -rn -o TARGET | awk -v mount="$mountpoint" -v state="$state" '
     $0 != mount && ($0 == state || index($0, state "/") == 1 ||
         index($0, "/etc/digital-examen/") == 1 ||

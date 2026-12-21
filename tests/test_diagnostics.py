@@ -47,6 +47,7 @@ class LogsAuthorizationTests(unittest.TestCase):
         lesson = SimpleNamespace(mark_privileged=__import__('unittest.mock', fromlist=['Mock']).Mock())
         modules = {'de_common': common, 'de_diagnostics': diagnostic,
                    'de_freeze': SimpleNamespace(frozen=lambda: False), 'de_lesson_activity': lesson,
+                   'de_integrity': SimpleNamespace(authorize_removal=__import__('unittest.mock', fromlist=['Mock']).Mock()),
                    'de_block_history': SimpleNamespace(), 'de_support': SimpleNamespace(), 'de_telegram': SimpleNamespace()}
         spec = importlib.util.spec_from_file_location('logs_control_test', Path(__file__).resolve().parents[1] / 'pylib/de_control.py')
         module = importlib.util.module_from_spec(spec)
@@ -78,3 +79,13 @@ class LogsAuthorizationTests(unittest.TestCase):
         self.assertEqual(json.loads(request.wfile.getvalue())['logs'], 'safe logs')
         diagnostic.collect.assert_called_once()
         lesson.mark_privileged.assert_not_called()
+
+    def test_removal_requires_site_authorization_before_audit(self):
+        module, _, _ = self.module()
+        request = self.request()
+        import io
+        request.rfile = io.BytesIO(b'{"action":"remove-authorize","token":"bad"}\n')
+        with patch.object(module, 'urlopen', side_effect=OSError('403')):
+            module.Control.handle(request)
+        module.de_integrity.authorize_removal.assert_not_called()
+        self.assertIn(b'error', request.wfile.getvalue())

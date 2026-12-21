@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import de_block_history
 import de_common
 import de_diagnostics
+import de_integrity
 import de_freeze
 import de_lesson_activity
 import de_support
@@ -27,7 +28,7 @@ class Control(socketserver.StreamRequestHandler):
             peer = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
             _, uid, _ = struct.unpack("3i", peer)
             message = json.loads(self.rfile.readline(8193))
-            if de_freeze.frozen() and message.get("action") != "logs":
+            if de_freeze.frozen() and message.get("action") not in ("logs", "remove-authorize"):
                 raise ValueError("Компьютер заморожен")
             action = message.get("action")
             if action == "traffic-snapshot":
@@ -55,7 +56,7 @@ class Control(socketserver.StreamRequestHandler):
                 else:
                     de_telegram.STATE.unlink(missing_ok=True)
                 result = {"mode": mode}
-            elif action in ("lesson-login", "logs") or (action in ("block", "screen") and message.get("mode") in ("on", "off")):
+            elif action in ("lesson-login", "logs", "remove-authorize") or (action in ("block", "screen") and message.get("mode") in ("on", "off")):
                 host = de_common.setting("DE_API_URL").rstrip("/")
                 if urlsplit(host).scheme != "https":
                     raise ValueError("Вход оператора требует настроенный HTTPS-сайт")
@@ -65,10 +66,12 @@ class Control(socketserver.StreamRequestHandler):
                 with urlopen(request, timeout=5) as answer:
                     if json.load(answer).get("hostname") != hostname:
                         raise ValueError("Сайт не подтвердил этот компьютер")
-                if action != "logs":
+                if action not in ("logs", "remove-authorize"):
                     de_lesson_activity.mark_privileged()
                 result = {"ok": True}
-                if action == "logs":
+                if action == "remove-authorize":
+                    de_integrity.authorize_removal()
+                elif action == "logs":
                     result = {"logs": de_diagnostics.collect()}
                 elif action != "lesson-login":
                     flag = RUN / (action + "-off")

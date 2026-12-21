@@ -218,6 +218,7 @@ def main():
     descriptions = {
         "help": "Показать список команд. Для аргументов конкретной команды используй de <команда> --help.",
         "list": "Показать группы ограничений, назначенные этому компьютеру. Требуется вход оператора на сайт.",
+        "remove-authorize": "Подтвердить штатное удаление агента учётной записью оператора сайта.",
         "logs": "Показать диагностику и журналы агента после входа оператора на сайт.",
         "status": "Показать доступность компьютера, последний сигнал и состояние служб агента.",
         "update": "Запросить штатное обновление агента и получить ответ, не дожидаясь установки.",
@@ -261,6 +262,10 @@ def main():
                 traffic_time(args.duration)
         except KeyboardInterrupt:
             sys.exit(130)
+        return
+    if args.action == "remove-authorize":
+        control("remove-authorize", token=login())
+        print("Удаление подтверждено оператором сайта.", flush=True)
         return
     if args.action == "logs":
         print(control("logs", token=login())["logs"], flush=True)
