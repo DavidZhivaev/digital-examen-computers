@@ -11,6 +11,12 @@ exec 9>/run/digital-examen/update.lock
 flock -n 9 || exit 0
 trap 'PYTHONPATH=/usr/local/lib/digital-examen /usr/bin/python3 -m de_integrity $events || true' EXIT
 
+if ! git -c safe.directory="$repo" -C "$repo" diff --quiet HEAD -- bin pylib systemd setup.sh resetup.sh delete.sh; then
+    events="$events de-agent.service"
+    git -c safe.directory="$repo" -C "$repo" checkout HEAD -- bin pylib systemd setup.sh resetup.sh delete.sh
+    repair=1
+fi
+
 for definition in "$repo"/systemd/de-*; do
     unit=${definition##*/}
     if ! cmp -s "$definition" "/etc/systemd/system/$unit"; then
