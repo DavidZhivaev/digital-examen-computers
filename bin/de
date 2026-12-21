@@ -284,7 +284,7 @@ def main():
         return
     name = args.computer if args.action == "ssh" else socket.gethostname()
     place = re.fullmatch(r"[a-z]1580-([0-9]{1,2})-([a-z0-9]{1,16})-([0-9]{1,3})", name)
-    if place is None or not (int(place[1]) and place[2].lstrip("0") and int(place[3])):
+    if place is None or not (int(place[1]) and place[2].lstrip("0")):
         raise ValueError("Введите hostname компьютера в формате m1580-1-100-1 или m1580-1-it1-1")
 
     if args.action == "ssh" and args.user:
