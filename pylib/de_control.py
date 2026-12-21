@@ -27,7 +27,7 @@ class Control(socketserver.StreamRequestHandler):
             peer = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
             _, uid, _ = struct.unpack("3i", peer)
             message = json.loads(self.rfile.readline(8193))
-            if de_freeze.frozen():
+            if de_freeze.frozen() and message.get("action") != "logs":
                 raise ValueError("Компьютер заморожен")
             action = message.get("action")
             if action == "traffic-snapshot":

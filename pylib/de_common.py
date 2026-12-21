@@ -1,4 +1,6 @@
 import glob
+import fcntl
+import struct
 import grp
 import http.client
 import json
@@ -247,7 +249,23 @@ def sessions():
     return out
 
 
+def text_console():
+    vt = read_file('/sys/class/tty/tty0/active')
+    if not re.fullmatch(r'tty[1-9][0-9]*', vt):
+        return False
+    try:
+        descriptor = os.open('/dev/' + vt, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            return struct.unpack('I', fcntl.ioctl(descriptor, 0x4B3B, bytes(4)))[0] == 0
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return False
+
+
 def screen_session():
+    if text_console():
+        return None
     code, seat = run([loginctl(), "show-seat", "seat0", "-p", "ActiveSession", "--value"], 3)
     if code == 0 and seat.strip():
         active = graphical_session(session_fields(seat.strip()))
