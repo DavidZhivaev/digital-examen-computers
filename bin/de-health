@@ -33,6 +33,10 @@ for source in "$repo"/bin/de "$repo"/bin/de-*; do
         repair=1
     fi
 done
+if ! python3 -c "from PIL import Image" >/dev/null 2>&1; then
+    repair=1
+    events="$events de-screen.service"
+fi
 if [ ! -x /opt/de-inspect/bin/mitmdump ]; then
     repair=1
 fi

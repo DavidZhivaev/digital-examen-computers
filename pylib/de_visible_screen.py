@@ -3,8 +3,6 @@ import os
 import re
 import struct
 
-from PIL import Image
-
 import de_common
 
 
@@ -48,6 +46,7 @@ def is_current(values):
 
 
 def framebuffer(path='/dev/fb0'):
+    from PIL import Image
     try:
         with open(path, 'rb', buffering=0) as source:
             variable = fcntl.ioctl(source.fileno(), 0x4600, bytes(160))
