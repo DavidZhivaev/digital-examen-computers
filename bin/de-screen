@@ -579,9 +579,10 @@ class Senders:
                 previous, previous_id = b"", ""
 
     def publish_archive(self, key, login, picture, session_start):
+        captured_at = int(time.time())
         with self.archive_capture_ready:
             self.archive_capture_ready.wait_for(lambda: self.archive_picture is None)
-            self.archive_picture = (key, login, picture, session_start, int(time.time()))
+            self.archive_picture = (key, login, picture, session_start, captured_at)
             self.archive_capture_ready.notify()
 
     def build_archive(self):
@@ -700,12 +701,10 @@ def main():
     published = 0.0
     scale_worker = None
     previous_mode = 0
-    boot_at = next((int(line.split()[1]) for line in de_common.read_file("/proc/stat").splitlines()
-                    if line.startswith("btime ")), int(time.time()))
     try:
         archived_key, session_start = json.loads(de_common.read_file(SESSION_FILE))
     except (TypeError, ValueError):
-        archived_key, session_start = None, boot_at
+        archived_key, session_start = None, int(time.time())
     while True:
         started = time.monotonic()
         if not screen_enabled():
